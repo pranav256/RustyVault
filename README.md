@@ -225,3 +225,7 @@ delete the OS data directory listed under **First use** if you want to retain th
 ## License
 
 MIT for RustyVault. Third-party assets retain their licenses.
+
+## Author
+
+Built by **Pranav PK** (`@pranav256`) — [Portfolio](https://pranav256.vercel.app) · [GitHub](https://github.com/pranav256)
