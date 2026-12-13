@@ -148,17 +148,24 @@ fn csv_metadata(directory: &Path) -> io::Result<HashMap<PathBuf, CsvStamp>> {
     Ok(snapshot)
 }
 
-fn has_brave_export_header(reader: impl Read) -> io::Result<bool> {
+fn has_brave_export_header(mut reader: impl Read) -> io::Result<bool> {
     let mut header = Vec::new();
     let mut complete = false;
     // Read one byte at a time so buffering cannot consume any credential rows.
-    for byte in reader.take(1024).bytes() {
-        let byte = byte?;
-        if matches!(byte, b'\r' | b'\n') {
-            complete = true;
-            break;
+    let mut byte = [0u8; 1];
+    while header.len() < 1024 {
+        match reader.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                if matches!(byte[0], b'\r' | b'\n') {
+                    complete = true;
+                    break;
+                }
+                header.push(byte[0]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         }
-        header.push(byte);
     }
     if !complete {
         return Ok(false);
