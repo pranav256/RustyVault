@@ -71,7 +71,7 @@ requires the desktop app, an explicit site permission and the unlocked vault.
 
 The SignPath Foundation application has been submitted and is awaiting review.
 No SignPath account, certificate or API token is configured, and
-**v0.1.1 remains unsigned**. We intend to use free code signing from
+**v0.1.2 remains unsigned**. We intend to use free code signing from
 [SignPath.io](https://signpath.io/) with a certificate from
 [SignPath Foundation](https://signpath.org/), subject to approval; this is not a
 claim of current sponsorship.

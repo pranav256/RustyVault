@@ -28,7 +28,7 @@ submitted login forms on that exact origin, including on future visits.
    choose a matching login. To save, submit a login on the site and choose **Save
    login** from the popup. Confirm the website and account in RustyVault.
 
-The v0.1.1 release and source-checkout scripts are unsigned. Windows release
+The v0.1.2 release and source-checkout scripts are unsigned. Windows release
 signing is planned after SignPath approval; see the
 [Code signing policy](../README.md#code-signing-policy). For a future signed
 release, verify the scripts' Authenticode signatures and use your normal
