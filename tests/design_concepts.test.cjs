@@ -35,13 +35,14 @@ function fixture(saved = null) {
   };
 }
 
-test('all 20 directions are available with vault, access and extension views', () => {
+test('all 25 directions are available with vault, access and extension views', () => {
   const { nodes, run, click } = fixture();
-  assert.equal(run('profiles.length'), 20);
-  assert.equal(run('profiles.filter(p => p.mode === "dark").length'), 16);
-  assert.equal((nodes.get('gallery').innerHTML.match(/data-concept=/g) || []).length, 20);
+  assert.equal(run('profiles.length'), 25);
+  assert.equal(run('profiles.filter(p => p.mode === "dark").length'), 20);
+  click({ galleryFilter: 'all' });
+  assert.equal((nodes.get('gallery').innerHTML.match(/data-concept=/g) || []).length, 25);
   const compositions = new Set();
-  for (let number = 1; number <= 20; number++) {
+  for (let number = 1; number <= 25; number++) {
     const id = String(number).padStart(2, '0');
     click({ open: id });
     click({ surface: 'vault' });
@@ -55,7 +56,30 @@ test('all 20 directions are available with vault, access and extension views', (
     click({ surface: 'extension' });
     assert.ok(nodes.get('stage').innerHTML.includes('Browser popup'));
   }
-  assert.equal(compositions.size, 20);
+  assert.equal(compositions.size, 25);
+});
+
+test('the new five open first and originals, modes and shortlist remain available', () => {
+  const { nodes, run, click } = fixture('["02","23"]');
+  const ids = () => [...nodes.get('gallery').innerHTML.matchAll(/data-concept="(\d+)"/g)].map(match => match[1]);
+  assert.deepEqual(ids(), ['21', '22', '23', '24', '25']);
+  assert.equal(nodes.get('gallery-count').textContent, '5 directions');
+  click({ galleryFilter: 'originals' });
+  assert.equal(ids().length, 20);
+  assert.equal(ids()[0], '01');
+  assert.equal(ids().at(-1), '20');
+  click({ galleryFilter: 'dark' });
+  assert.equal(ids().length, 20);
+  click({ galleryFilter: 'light' });
+  assert.equal(ids().length, 5);
+  click({ galleryFilter: 'shortlist' });
+  assert.deepEqual(ids(), ['02', '23']);
+  click({ galleryFilter: 'invalid' });
+  assert.equal(run('state.galleryFilter'), 'shortlist');
+  click({ galleryFilter: 'new' });
+  click({ open: '24' });
+  click({ action: 'gallery' });
+  assert.deepEqual(ids(), ['21', '22', '23', '24', '25']);
 });
 
 test('MCP starts off and enabling it grants no credential access', () => {
@@ -171,7 +195,7 @@ test('extension fill and both capture flows work with MCP off and never create g
   }
 });
 
-test('shortlist persists valid design IDs and all 20 remain reachable', () => {
+test('shortlist persists old design IDs and navigation wraps across all 25', () => {
   const { nodes, run, click, storage } = fixture('["02","bogus","20"]');
   assert.equal(run('state.picks.size'), 2);
   click({ pick: '05' });
@@ -179,12 +203,17 @@ test('shortlist persists valid design IDs and all 20 remain reachable', () => {
   click({ galleryFilter: 'shortlist' });
   assert.equal((nodes.get('gallery').innerHTML.match(/data-concept=/g) || []).length, 3);
   click({ galleryFilter: 'all' });
-  assert.equal((nodes.get('gallery').innerHTML.match(/data-concept=/g) || []).length, 20);
+  assert.equal((nodes.get('gallery').innerHTML.match(/data-concept=/g) || []).length, 25);
   click({ open: '20' });
+  click({ action: 'next' });
+  assert.equal(run('state.profile'), '21');
+  click({ action: 'previous' });
+  assert.equal(run('state.profile'), '20');
+  click({ open: '25' });
   click({ action: 'next' });
   assert.equal(run('state.profile'), '01');
   click({ action: 'previous' });
-  assert.equal(run('state.profile'), '20');
+  assert.equal(run('state.profile'), '25');
 });
 
 test('keyboard focus skips hidden thumbnails and recovers after shortlist removal', () => {
@@ -196,7 +225,7 @@ test('keyboard focus skips hidden thumbnails and recovers after shortlist remova
   ]);
   run(`focusControl('[data-select="0"]')`);
   assert.equal(focused, 'visible item');
-  selectors.set('[data-gallery-filter="all"]', [
+  selectors.set('[data-gallery-filter="new"]', [
     { focus: () => { focused = 'gallery filter'; } },
   ]);
   run(`focusControl('[data-pick="removed"]')`);
