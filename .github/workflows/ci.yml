@@ -39,6 +39,9 @@ jobs:
     - name: Test browser extension
       run: npm test --prefix browser-extension
 
+    - name: Test design concepts
+      run: node --test tests/design_concepts.test.cjs
+
     - name: Run Clippy
       run: cargo clippy -- -D warnings
 
