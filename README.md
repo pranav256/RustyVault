@@ -1,6 +1,14 @@
-# RustyVault
+# Razkeep
 
-A local desktop password manager written in Rust. Credentials, notes, attachments,
+Razkeep is the new product name for RustyVault. Executable names, vault paths
+and browser connection identifiers retain their existing names for compatibility.
+
+API-key storage is available in this checkout. The credential broker, MCP and
+browser API-key capture are still planned in [TODO.md](TODO.md). Agents cannot
+use credentials through Razkeep yet. Compare all 25 proposed interfaces in
+[the saved design study](design/razkeep-concepts.html).
+
+A local desktop password and API-key manager written in Rust. Credentials, notes, attachments,
 settings and credential history are stored in an encrypted vault
 using Argon2id and AES-256-GCM.
 
@@ -12,7 +20,7 @@ From `D:\Projects\RustyVault`, launch the built executable:
 .\target\release\rusty-vault.exe
 ```
 
-To try the redesigned interface with synthetic data:
+To try the current interface with synthetic data:
 
 ```powershell
 .\target\release\rusty-vault.exe --demo
@@ -21,15 +29,69 @@ To try the redesigned interface with synthetic data:
 Demo changes stay in memory. Import, export, attachment file operations and master
 password changes are disabled in demo mode. Closing it discards changes.
 
-Raycast is the only theme, starting in dark mode. Use **Light mode / Dark mode** in the footer
+The current interface starts in dark mode. Use **Light mode / Dark mode** in the footer
 or **Settings → Appearance** to switch. Outside demo mode, the preference is
 saved on this computer and also applies before unlocking. The appearance choice is stored outside the encrypted vault. Browser connection
 metadata also lives outside it while the connection is active; passwords remain
 in the encrypted vault until you request a fill. To preview the light demo, run
 `.\target\release\rusty-vault.exe --demo --theme light`.
 
-The theme comparison bar has been removed. Raycast retains both light and dark
-appearances. The selected theme applies to the lock screen, forms and dialogs.
+The visual redesign is awaiting a choice from the saved design study. The current
+light and dark appearances apply to the lock screen, forms and dialogs.
+
+## Local agent access in V1
+
+The first agent connector creates a GitHub issue through one saved API-key grant. It
+does not expose a raw key, generic HTTP tool, browser login tool or desktop-hosted
+remote listener.
+
+1. Open **Settings → Agent credential use** while the vault is unlocked.
+2. Enroll the agent and save the one-time client key in the agent's private
+   configuration. Enable the local agent service, then save a permission for one API
+   key, one `owner/repository`, the `issues.create` action and its HTTPS origin.
+3. Configure the agent's MCP stdio command as `target/release/razkeep-agent.exe` on
+   Windows or `target/release/razkeep-agent` on Linux/macOS. Set
+   `RAZKEEP_CLIENT_TOKEN` in that adapter process environment. The token is not a
+   tool argument; the GitHub API key never enters the agent configuration or tool
+   result.
+
+The desktop app must be open and unlocked. Revoking the client, revoking the grant,
+locking the vault, disabling the service or letting the grant expire stops the next
+operation.
+
+## Remote MCP relay
+
+The owner-configured relay is a separate executable using a custom static bearer
+credential over TLS. It does not implement MCP OAuth 2.1 yet and is not interoperable
+with MCP clients that require OAuth discovery or authorization-code enrollment. It
+also uses one configured Razkeep client identity for every request received by that
+relay. It is an authenticated remote relay, not OAuth-complete remote MCP. It remains
+off until all of these environment variables are supplied:
+
+```text
+RAZKEEP_REMOTE_BIND=0.0.0.0:9443
+RAZKEEP_REMOTE_CERT=/path/to/fullchain.pem
+RAZKEEP_REMOTE_KEY=/path/to/private-key.pem
+RAZKEEP_REMOTE_TOKEN=<separate remote bearer token>
+RAZKEEP_CLIENT_TOKEN=<one-time Razkeep client token>
+```
+
+Run `target/release/razkeep-remote.exe` on Windows or
+`target/release/razkeep-remote` on Linux/macOS. Remote clients use
+`https://your-host:9443/mcp` with `Authorization: Bearer <RAZKEEP_REMOTE_TOKEN>`.
+The relay accepts the same minimal MCP methods and GitHub issue tool as the local
+adapter. It forwards through the local loopback broker, so the desktop app must be
+open, unlocked and have **Enable local agent service** selected.
+
+`RAZKEEP_REMOTE_TOKEN` authenticates the remote connection. `RAZKEEP_CLIENT_TOKEN`
+authenticates the enrolled Razkeep client. Neither is the GitHub API key. Keep both
+outside model messages, tool arguments and logs, use a certificate whose hostname
+matches the relay, and restrict the bind address with the host firewall. The relay
+does not expose raw secrets or arbitrary HTTP.
+
+Remote client compatibility, per-remote-client identity, OAuth interoperability,
+expiry/revocation races and a full synthetic remote operation still require
+independent acceptance testing before real credentials.
 
 A Git checkout and GitHub's **Source code** archives contain source, not an EXE.
 The executable above appears after a successful release build. Published archives
@@ -96,7 +158,7 @@ After enrollment is approved:
 See the [Foundation conditions](https://signpath.org/terms) and
 [GitHub trusted-build setup](https://docs.signpath.io/trusted-build-systems/github).
 
-**Privacy:** Vault storage and password checks run locally. RustyVault has no
+**Privacy:** Vault storage and password checks run locally. Razkeep has no
 telemetry, breach-service lookups or cloud sync. Optional browser integration uses
 native messaging and a loopback connection to the desktop app; credentials reach
 an authorized HTTPS page only when you choose to fill them. Signing concerns
@@ -109,9 +171,16 @@ release artifacts and build metadata, not users' vault files or master passwords
 2. Select **Add password** (or press **Ctrl+N**), enter the website or account name, username/email and password, then select **Save password**. If you enter an account name, add its website for browser filling or leave it blank for a local account. Optional details can be added later.
 3. On later launches, enter the master password and select **Unlock vault**.
 
+To store an API key, select **Add API key or note → API key**. Enter a name and
+the key, then select **Save API key**. Optional details hold the provider,
+account/project, dashboard URL, API origin, source page, expiry, tags and notes.
+Keys stay masked until you choose to reveal them. The API origin is reference
+metadata; saving it does not authorize an agent or send the key anywhere.
+Use **API keys** in the sidebar to filter the vault.
+
 Use **Import from browser...** to bring in saved passwords from Brave, Chrome, Edge or Firefox. The guide opens the browser's password manager, explains CSV export and lets you review accounts before importing. Review shows new entries and exact duplicates that will be skipped; different passwords or details are kept separately. The CSV is unencrypted; delete it after importing.
 
-For Brave, select **Open Brave and detect export**, approve **Download file** in Brave and save the export to Downloads. RustyVault waits for the new password CSV and opens its review automatically, without a separate file-picker step. Keep the vault unlocked; closing the guide or locking the vault cancels detection. Detection stops after five minutes. Brave controls export and Windows authentication; RustyVault does not bypass app-bound encryption. The exported file is kept until you delete it.
+For Brave, select **Open Brave and detect export**, approve **Download file** in Brave and save the export to Downloads. Razkeep waits for the new password CSV and opens its review automatically, without a separate file-picker step. Keep the vault unlocked; closing the guide or locking the vault cancels detection. Detection stops after five minutes. Brave controls export and Windows authentication; Razkeep does not bypass app-bound encryption. The exported file is kept until you delete it.
 
 For future saves and fills, open **Settings → Set up browser extension...**. Follow the steps to prepare the connection, add the extension and allow it while the vault is unlocked. The connection status tells you when the extension has contacted the vault.
 
@@ -133,27 +202,32 @@ The default vault lives separately from the executable:
 | macOS | `~/Library/Application Support/com.pranav256.rusty-vault/vault.enc` |
 
 If the OS data directory cannot be determined, the app uses `vault.enc` in the
-working directory. Only one RustyVault window can unlock a given vault at a time.
+working directory. Only one Razkeep window can unlock a given vault at a time.
 The application supports desktop windows of at least 900×650 logical pixels.
 
 ## Features
 
 - Search, favorites, persistent flat groups and tags, with a list/detail layout.
-- Login entries and secure notes, custom secret fields, expiry dates and encrypted
+- Login entries, API keys and secure notes, custom secret fields, expiry dates and encrypted
   attachments up to **5 MB each**. The encrypted vault is capped at **64 MB**.
 - Random passwords with character rules and passphrases from the full 7,776-word
   EFF list. Local weak, reused and expired password checks.
 - Trash, restore and confirmed permanent deletion.
 - Up to **20 credential revisions** per entry. History includes title, username,
-  email, password, website, notes and custom fields. Restoring preserves the
-  current credential values as another revision. Attachments, groups, tags,
-  favorites, type and expiry are not versioned.
+  email, secret, website, notes and custom fields. New revisions also record the
+  credential type, API metadata and expiry. Restoring preserves the current
+  values as another revision. Older history without a recorded type retains the
+  current type and metadata when restored. Attachments, groups, tags and
+  favorites are not versioned.
+- API keys have their own secret controls and stay out of password generation,
+  strength scoring and password-health reports. Browser login matching and
+  password saves cannot select or overwrite an API-key entry.
 - Idle lock, optional lock on window focus loss, and timed clipboard clearing.
   Clipboard clearing only removes the value this app copied if it is still there.
 - Change the master password, encrypted backups, CSV import preview and export,
   plus the existing legacy `emails.txt` importer.
 - Optional Windows Firefox, Chrome, Edge and Brave save/fill through an unpacked extension. Password fills
-  require an explicit login choice; submitted logins need approval in RustyVault.
+  require an explicit login choice; submitted logins need approval in Razkeep.
   See [browser extension setup](browser-extension/README.md).
 
 **Ctrl+F** focuses search in entry views. **Ctrl+L** locks the vault. Navigation is
@@ -173,6 +247,12 @@ to a **new `.enc` filename**, then use **Open another vault…** to verify it be
 replacing your working copy. Backups made before a master-password change still
 require the old password. Previous backups can contain permanently deleted entries.
 
+New saves use vault payload version 3. This build reads versions 1 and 2; the
+first successful save makes the usual encrypted backup before replacing the old
+file. Published v0.1.1 and v0.1.2 releases reject version 3. Keep an encrypted
+backup if you need to retain an older copy; downgrading the saved vault is not
+supported. The encryption envelope and default vault locations are unchanged.
+
 CSV import accepts common columns such as `title/name/service`,
 `username/login_username`, `password/login_password`, `url/login_uri`, `notes`,
 `group/folder/category`, `tags` and `type/kind`.
@@ -180,10 +260,21 @@ Tags use semicolons. Unknown columns are retained as custom fields. Imports are
 limited to 16 MB and 10,000 entries; preview them before merging. Legacy import
 retains its original comma-separated, character-offset behavior and is not CSV.
 
-**CSV exports are plaintext**, including passwords. Values are preserved exactly for
+For API keys, use **Settings → Import CSV...**. A mixed CSV uses the `password`
+column for secrets and the `type` column to distinguish `Login`, `API key` and
+`Secure note`. An API-key-only CSV can use `api_key` instead of `password`;
+including both secret columns is rejected. Optional columns are `provider`,
+`account`, `api_origin`, `source_url` and `expires_at` (RFC 3339). The `url`
+column holds the dashboard URL. API origins must be HTTPS origins such as
+`https://api.example.com`, without a path or trailing slash. Dashboard and source
+URLs must use HTTP or HTTPS without embedded credentials. Unsupported explicit
+types and invalid rows stop the import with a row error. Review entries before
+confirming. JSON import and a custom column mapper remain planned.
+
+**CSV exports are plaintext**, including passwords, API keys and notes. Values are preserved exactly for
 migration, including values that a spreadsheet could interpret as formulas. Open
 them as text; do not open them directly in Excel or another spreadsheet. They omit custom fields,
-attachments, history, favorites, expiry, settings and trash, so use an encrypted
+attachments, history, favorites, settings and trash, so use an encrypted
 backup for a complete copy. Confirmation is required before export. Exports cannot
 replace the open vault, its automatic backup or lock file. OTP data in older vaults
 is preserved encrypted but is no longer shown or exported.
@@ -213,7 +304,7 @@ standard HTTPS login forms; it is not full KeePassXC parity.
 
 ## Uninstall
 
-RustyVault is portable. Lock and close it, then remove the extracted application
+Razkeep is portable. Lock and close it, then remove the extracted application
 files. If you installed the browser connection, first follow the
 [browser extension uninstall steps](browser-extension/README.md#uninstall) to
 remove its native-host registrations and generated manifests.
@@ -224,7 +315,7 @@ delete the OS data directory listed under **First use** if you want to retain th
 
 ## License
 
-MIT for RustyVault. Third-party assets retain their licenses.
+MIT for Razkeep. Third-party assets retain their licenses.
 
 ## Author
 

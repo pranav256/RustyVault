@@ -250,7 +250,7 @@ impl BrowserKind {
             let app_directory = executable.parent().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Cannot locate RustyVault's installation.",
+                    "Cannot locate Razkeep's installation.",
                 )
             })?;
             let bridge = app_directory.join("rustyvault-bridge.exe");
@@ -258,7 +258,7 @@ impl BrowserKind {
             if !bridge.is_file() || !extension.join("manifest.json").is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Browser connection files are missing. Use the complete RustyVault installation with rustyvault-bridge.exe and browser-extension.",
+                    "Browser connection files are missing. Use the complete Razkeep installation with rustyvault-bridge.exe and browser-extension.",
                 ));
             }
             let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
@@ -286,7 +286,7 @@ impl BrowserKind {
                 .status()?;
             if !status.success() {
                 return Err(io::Error::other(format!(
-                    "Could not register the RustyVault connection for {} for the current Windows user.",
+                    "Could not register the Razkeep connection for {} for the current Windows user.",
                     self.label()
                 )));
             }
@@ -348,7 +348,7 @@ impl BrowserKind {
     fn native_manifest(&self, bridge: &std::path::Path) -> serde_json::Value {
         let mut manifest = serde_json::json!({
             "name": "com.pranav256.rustyvault",
-            "description": "RustyVault browser connection",
+            "description": "Razkeep browser connection",
             "path": bridge,
             "type": "stdio",
         });

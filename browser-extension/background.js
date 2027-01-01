@@ -17,8 +17,8 @@ async function currentTab() {
 async function native(request) {
   let response;
   try { response = await api.runtime.sendNativeMessage(HOST, request); }
-  catch { throw new Error("Connection unavailable. Open RustyVault, unlock it and enable the browser connection in Settings. See extension setup if needed."); }
-  if (!response?.ok) throw new Error(response?.error || "RustyVault did not respond.");
+  catch { throw new Error("Connection unavailable. Open Razkeep, unlock it and enable the browser connection in Settings. See extension setup if needed."); }
+  if (!response?.ok) throw new Error(response?.error || "Razkeep did not respond.");
   return response;
 }
 
@@ -66,7 +66,7 @@ export async function popupMessage(message) {
     if (candidate && (candidate.expires < Date.now() || candidate.origin !== origin)) forget(tab.id);
     return { ok: true, origin, allowed, pending: pending.has(tab.id) };
   }
-  if (!allowed) throw new Error("Enable RustyVault on this site first.");
+  if (!allowed) throw new Error("Enable Razkeep on this site first.");
   await listenOnSite(tab, origin);
   if (message.action === "list") {
     const response = await native({ action: "list", origin });

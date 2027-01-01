@@ -1,6 +1,7 @@
 use crate::vault::{Vault, VaultEntry};
 use serde::{Deserialize, Serialize};
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
@@ -17,7 +18,7 @@ pub const EXTENSION_ORIGIN: &str = "chrome-extension://mbogmhfmgcaindpokcpgimbae
 pub const FIREFOX_EXTENSION_ID: &str = "rustyvault@pranav256.com";
 const MAX_MESSAGE: usize = 64 * 1024;
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Status,
@@ -33,6 +34,47 @@ pub enum Request {
         username: String,
         password: String,
     },
+    GithubIssue {
+        client_token: String,
+        credential_id: String,
+        repository: String,
+        title: String,
+        body: String,
+    },
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status => f.debug_struct("Status").finish(),
+            Self::List { origin } => f.debug_struct("List").field("origin", origin).finish(),
+            Self::Fill { origin, id } => f
+                .debug_struct("Fill")
+                .field("origin", origin)
+                .field("id", id)
+                .finish(),
+            Self::Save {
+                origin, username, ..
+            } => f
+                .debug_struct("Save")
+                .field("origin", origin)
+                .field("username", username)
+                .field("password", &"[redacted]")
+                .finish(),
+            Self::GithubIssue {
+                credential_id,
+                repository,
+                ..
+            } => f
+                .debug_struct("GithubIssue")
+                .field("credential_id", credential_id)
+                .field("repository", repository)
+                .field("client_token", &"[redacted]")
+                .field("title", &"[redacted]")
+                .field("body", &"[redacted]")
+                .finish(),
+        }
+    }
 }
 
 impl Drop for Request {
@@ -43,6 +85,17 @@ impl Drop for Request {
         {
             username.zeroize();
             password.zeroize();
+        }
+        if let Self::GithubIssue {
+            client_token,
+            title,
+            body,
+            ..
+        } = self
+        {
+            client_token.zeroize();
+            title.zeroize();
+            body.zeroize();
         }
     }
 }
@@ -65,6 +118,10 @@ pub struct Response {
     pub username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_url: Option<String>,
 }
 
 impl Response {
@@ -75,6 +132,8 @@ impl Response {
             logins: Vec::new(),
             username: None,
             password: None,
+            issue_number: None,
+            issue_url: None,
         }
     }
     pub fn success() -> Self {
@@ -84,6 +143,8 @@ impl Response {
             logins: Vec::new(),
             username: None,
             password: None,
+            issue_number: None,
+            issue_url: None,
         }
     }
 }
@@ -116,7 +177,7 @@ pub fn origin(value: &str) -> Result<String, &'static str> {
 
 fn matches(entry: &VaultEntry, site: &str) -> bool {
     entry.deleted_at.is_none()
-        && entry.kind != "Secure note"
+        && entry.is_login()
         && !entry.password.is_empty()
         && origin(&entry.url).is_ok_and(|candidate| candidate == site)
 }
@@ -397,8 +458,28 @@ pub fn native_host(origin: &str, input: &mut impl Read, output: &mut impl Write)
     })();
     match result {
         Ok(bytes) => write_frame(output, &bytes),
-        Err(_) => write_frame(output, br#"{"ok":false,"error":"Open RustyVault, unlock your vault and enable the browser connection in Settings"}"#),
+        Err(_) => write_frame(output, br#"{"ok":false,"error":"Open Razkeep, unlock your vault and enable the browser connection in Settings"}"#),
     }
+}
+
+pub fn local_agent_request(request: Request) -> io::Result<Response> {
+    let path = session_path()?;
+    let session: Session = serde_json::from_slice(&fs::read(path)?)?;
+    let mut stream = TcpStream::connect_timeout(
+        &SocketAddrV4::new(Ipv4Addr::LOCALHOST, session.port).into(),
+        Duration::from_secs(2),
+    )?;
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let message = Authenticated {
+        token: session.token.clone(),
+        request,
+    };
+    let bytes = Zeroizing::new(serde_json::to_vec(&message)?);
+    write_frame(&mut stream, &bytes)?;
+    let response =
+        read_frame(&mut stream)?.ok_or_else(|| io::Error::other("Vault disconnected"))?;
+    serde_json::from_slice(&response).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -488,6 +569,74 @@ mod tests {
         .logins
         .is_empty());
         assert!(saved_entry(&vault, &save("")).is_err());
+    }
+
+    #[test]
+    fn browser_never_lists_fills_or_overwrites_non_login_credentials() {
+        for kind in ["API key", "Secure note", "Unknown type"] {
+            let mut vault = Vault::new();
+            let mut entry = VaultEntry::new("Example", "alex", "", "synthetic-key");
+            entry.kind = kind.into();
+            entry.url = "https://example.com".into();
+            vault.add_entry(entry.clone());
+            let listed = read_login(
+                &vault,
+                &Request::List {
+                    origin: entry.url.clone(),
+                },
+            );
+            assert!(listed.logins.is_empty(), "Listed {kind}");
+            let filled = read_login(
+                &vault,
+                &Request::Fill {
+                    origin: entry.url.clone(),
+                    id: entry.id.clone(),
+                },
+            );
+            assert!(!filled.ok && filled.password.is_none(), "Filled {kind}");
+            let saved = saved_entry(
+                &vault,
+                &Request::Save {
+                    origin: entry.url.clone(),
+                    username: "alex".into(),
+                    password: "new-login".into(),
+                },
+            )
+            .unwrap();
+            assert_ne!(saved.id, entry.id, "Overwrote {kind}");
+            assert_eq!(vault.entries[0].password, "synthetic-key");
+        }
+        let mut legacy = VaultEntry::new("Legacy", "alex", "", "old-login");
+        legacy.kind.clear();
+        legacy.url = "https://example.com".into();
+        let mut vault = Vault::new();
+        vault.add_entry(legacy.clone());
+        assert!(
+            read_login(
+                &vault,
+                &Request::Fill {
+                    origin: legacy.url.clone(),
+                    id: legacy.id.clone()
+                }
+            )
+            .ok
+        );
+    }
+
+    #[test]
+    fn agent_request_debug_output_redacts_client_and_issue_secrets() {
+        let request = Request::GithubIssue {
+            client_token: "client-token-canary".into(),
+            credential_id: "credential-id".into(),
+            repository: "acme/widget".into(),
+            title: "private title".into(),
+            body: "private body".into(),
+        };
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("client-token-canary"));
+        assert!(!debug.contains("private title"));
+        assert!(!debug.contains("private body"));
+        assert!(debug.contains("credential-id"));
     }
 
     #[test]

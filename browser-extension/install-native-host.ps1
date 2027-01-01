@@ -17,7 +17,7 @@ $chromiumPath = Join-Path $directory 'chromium.json'
 $firefoxPath = Join-Path $directory 'firefox.json'
 $chromium = [ordered]@{
     name = 'com.pranav256.rustyvault'
-    description = 'RustyVault browser connection'
+    description = 'Razkeep browser connection'
     path = $hostPath
     type = 'stdio'
     allowed_origins = @('chrome-extension://mbogmhfmgcaindpokcpgimbaefjoppgb/')
@@ -29,7 +29,7 @@ $firefox = [ordered]@{
     type = 'stdio'
     allowed_extensions = @('rustyvault@pranav256.com')
 }
-if ($PSCmdlet.ShouldProcess('Current Windows user', 'Register the RustyVault native host for Firefox, Chrome, Edge and Brave')) {
+if ($PSCmdlet.ShouldProcess('Current Windows user', 'Register the Razkeep native host for Firefox, Chrome, Edge and Brave')) {
     $null = New-Item -ItemType Directory -Path $directory -Force
     $encoding = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($chromiumPath, ($chromium | ConvertTo-Json), $encoding)
@@ -42,7 +42,7 @@ if ($PSCmdlet.ShouldProcess('Current Windows user', 'Register the RustyVault nat
     $mozilla = 'HKCU:\Software\Mozilla\NativeMessagingHosts\com.pranav256.rustyvault'
     $null = New-Item -Path $mozilla -Force
     Set-Item -LiteralPath $mozilla -Value $firefoxPath
-    Write-Output 'Registered RustyVault for Firefox, Chrome, Edge and Brave.'
+    Write-Output 'Registered Razkeep for Firefox, Chrome, Edge and Brave.'
     Write-Output "Load the extension from: $PSScriptRoot"
     Write-Output 'Firefox: about:debugging#/runtime/this-firefox, Load Temporary Add-on, manifest.json.'
     Write-Output 'Chrome, Edge and Brave: extensions page, Developer mode, Load unpacked.'

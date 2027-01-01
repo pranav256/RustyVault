@@ -62,8 +62,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(
                     result.stdout.splitlines(),
-                    ["-czf", upload, "rusty-vault", "README.md", "LICENSE",
+                    ["-czf", upload, "rusty-vault", "razkeep-agent", "razkeep-remote", "README.md", "LICENSE",
                      "DESIGN.md", "assets", "docs"],
+                )
+                self.assertIn(
+                    "cp target/x86_64-unknown-linux-gnu/release/razkeep-agent .",
+                    packaging,
+                )
+                self.assertIn(
+                    "cp target/x86_64-unknown-linux-gnu/release/razkeep-remote .",
+                    packaging,
                 )
 
     def test_unsafe_tags_are_rejected_before_build_or_packaging(self):

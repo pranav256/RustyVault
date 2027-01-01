@@ -1,3 +1,5 @@
+import { setupAppearance } from "./appearance.js";
+
 const api = globalThis.browser || globalThis.chrome;
 const $ = id => document.getElementById(id);
 let currentOrigin;
@@ -24,7 +26,7 @@ async function refresh() {
   $("site").textContent = currentOrigin;
   $("enable").hidden = context.allowed;
   if (!context.allowed) {
-    $("status").textContent = "Allow RustyVault to read and fill login forms on this site.";
+    $("status").textContent = "Allow Razkeep to read and fill login forms on this site.";
     return;
   }
   $("save").hidden = false;
@@ -55,7 +57,8 @@ $("enable").addEventListener("click", () => run(async () => {
 }));
 $("save").addEventListener("click", () => run(async () => {
   await send("save");
-  $("status").textContent = "Review the website and account in RustyVault, then choose Save login.";
+  $("status").textContent = "Review the website and account in Razkeep, then choose Save login.";
 }));
 $("retry").addEventListener("click", () => run(refresh));
+setupAppearance(document, api.storage.local);
 run(refresh);

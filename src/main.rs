@@ -3,7 +3,7 @@
 mod appearance;
 mod browser_import;
 
-use appearance::{Palette, CONTROL_RADIUS, WINDOW_RADIUS};
+use appearance::{Appearance, Palette, Theme};
 use browser_import::{BraveExportWatch, BrowserKind};
 use eframe::egui::{self, RichText, Vec2};
 use rusty_vault::{
@@ -40,13 +40,9 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([900.0, 650.0])
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/rustyvault.png"))
-                    .expect("The bundled RustyVault icon must be a valid PNG"),
+                    .expect("The bundled Razkeep icon must be a valid PNG"),
             )
-            .with_title(if demo {
-                "RustyVault — Demo"
-            } else {
-                "RustyVault"
-            }),
+            .with_title(if demo { "Razkeep — Demo" } else { "Razkeep" }),
         ..Default::default()
     };
     eframe::run_native(
@@ -56,13 +52,19 @@ fn main() -> eframe::Result<()> {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut app = App::new(demo, argument("--vault").map(PathBuf::from));
             if demo {
-                app.dark_mode = argument("--theme").as_deref() != Some("light");
+                app.appearance.dark = argument("--theme").as_deref() != Some("light");
+                if let Some(id) = argument("--design") {
+                    if let Some(design) = Theme::ALL.into_iter().find(|design| design.id() == id) {
+                        app.appearance.theme = design;
+                    }
+                }
             }
-            theme(&cc.egui_ctx, app.dark_mode);
+            theme(&cc.egui_ctx, app.appearance);
             if demo {
                 app.capture = argument("--capture").map(PathBuf::from);
                 match argument("--view").as_deref() {
                     Some("health") => app.view = View::Health,
+                    Some("api-keys") => app.view = View::ApiKeys,
                     Some("settings") => app.view = View::Settings,
                     Some("generator") => app.view = View::Generator,
                     Some("passphrase") => {
@@ -99,6 +101,23 @@ fn main() -> eframe::Result<()> {
                         app.analyze();
                     }
                     Some("new") => app.add_password(),
+                    Some("new-api-key") => app.add_entry("API key"),
+                    Some("new-note") => app.add_entry("Secure note"),
+                    Some(view @ ("api-key" | "api-key-edit")) => {
+                        let entry = app
+                            .vault
+                            .as_ref()
+                            .unwrap()
+                            .entries
+                            .iter()
+                            .find(|entry| entry.is_api_key())
+                            .unwrap()
+                            .clone();
+                        app.selected = Some(entry.id.clone());
+                        if view == "api-key-edit" {
+                            app.edit(entry);
+                        }
+                    }
                     Some("browser-import") => app.open_browser_guide(false),
                     Some("browser-setup") => app.open_browser_guide(true),
                     Some("named-password") => {
@@ -128,21 +147,21 @@ fn appearance_path() -> PathBuf {
         .unwrap_or_else(|| "appearance.txt".into())
 }
 
-fn save_appearance(path: &Path, dark: bool) -> std::io::Result<()> {
+fn save_appearance(path: &Path, appearance: Appearance) -> std::io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, if dark { "dark" } else { "light" })
+    std::fs::write(path, serde_json::to_vec(&appearance)?)
 }
 
 fn display(size: f32) -> egui::FontId {
     egui::FontId::new(size, egui::FontFamily::Name("Display".into()))
 }
 
-fn apply_palette(ctx: &egui::Context, dark: bool) {
-    let colors = Palette::new(dark);
+fn apply_palette(ctx: &egui::Context, appearance: Appearance) {
+    let colors = Palette::new(appearance);
     ctx.data_mut(|data| data.insert_temp(egui::Id::new("active-palette"), colors));
-    let mut visuals = if dark {
+    let mut visuals = if appearance.dark {
         egui::Visuals::dark()
     } else {
         egui::Visuals::light()
@@ -157,9 +176,9 @@ fn apply_palette(ctx: &egui::Context, dark: bool) {
     visuals.error_fg_color = colors.danger;
     visuals.selection.bg_fill = colors.warm;
     visuals.selection.stroke = egui::Stroke::new(1.0_f32, colors.accent);
-    visuals.window_rounding = WINDOW_RADIUS.into();
-    visuals.window_stroke = egui::Stroke::new(1.0_f32, colors.border);
-    visuals.window_shadow = egui::epaint::Shadow::NONE;
+    visuals.window_rounding = appearance.theme.radius().into();
+    visuals.window_stroke = egui::Stroke::new(appearance.theme.stroke_width(), colors.border);
+    visuals.window_shadow = colors.shadow();
     visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.45 };
     visuals.slider_trailing_fill = true;
     for widget in [
@@ -169,8 +188,8 @@ fn apply_palette(ctx: &egui::Context, dark: bool) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        widget.rounding = CONTROL_RADIUS.into();
-        widget.bg_stroke = egui::Stroke::NONE;
+        widget.rounding = appearance.theme.radius().into();
+        widget.bg_stroke = egui::Stroke::new(appearance.theme.stroke_width(), colors.border);
         widget.fg_stroke = egui::Stroke::new(1.0_f32, colors.foreground);
     }
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, colors.border);
@@ -187,8 +206,13 @@ fn apply_palette(ctx: &egui::Context, dark: bool) {
     ctx.set_visuals(visuals);
 }
 
-fn theme(ctx: &egui::Context, dark: bool) {
-    apply_palette(ctx, dark);
+fn theme(ctx: &egui::Context, appearance: Appearance) {
+    apply_palette(ctx, appearance);
+    let face = if appearance.theme.monospace() {
+        egui::FontFamily::Monospace
+    } else {
+        egui::FontFamily::Proportional
+    };
     ctx.style_mut(|s| {
         s.spacing.item_spacing = Vec2::new(8.0, 8.0);
         s.spacing.icon_spacing = 8.0;
@@ -199,11 +223,13 @@ fn theme(ctx: &egui::Context, dark: bool) {
         s.spacing.interact_size.y = 32.0;
         s.spacing.window_margin = egui::Margin::same(24.0);
         s.text_styles
-            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+            .insert(egui::TextStyle::Body, egui::FontId::new(14.0, face.clone()));
+        s.text_styles.insert(
+            egui::TextStyle::Button,
+            egui::FontId::new(13.0, face.clone()),
+        );
         s.text_styles
-            .insert(egui::TextStyle::Button, egui::FontId::proportional(13.0));
-        s.text_styles
-            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
+            .insert(egui::TextStyle::Small, egui::FontId::new(12.0, face));
         s.text_styles
             .insert(egui::TextStyle::Heading, display(26.0));
     });
@@ -219,7 +245,11 @@ fn theme(ctx: &egui::Context, dark: bool) {
         .insert(0, "Inter".into());
     fonts.families.insert(
         egui::FontFamily::Name("Display".into()),
-        vec!["Inter".into()],
+        if appearance.theme.monospace() {
+            fonts.families[&egui::FontFamily::Monospace].clone()
+        } else {
+            vec!["Inter".into()]
+        },
     );
     ctx.set_fonts(fonts);
 }
@@ -227,6 +257,7 @@ fn theme(ctx: &egui::Context, dark: bool) {
 #[derive(Clone, PartialEq)]
 enum View {
     All,
+    ApiKeys,
     Favorites,
     Group(String),
     Tag(String),
@@ -245,6 +276,7 @@ impl View {
     fn title(&self) -> &str {
         match self {
             Self::All => "All entries",
+            Self::ApiKeys => "API keys",
             Self::Favorites => "Favorites",
             Self::Group(s) | Self::Tag(s) => s,
             Self::Trash => "Trash",
@@ -269,7 +301,7 @@ struct App {
     vault_lock: Option<std::fs::File>,
     path: PathBuf,
     demo: bool,
-    dark_mode: bool,
+    appearance: Appearance,
     master: String,
     confirm_master: String,
     create: bool,
@@ -313,6 +345,15 @@ struct App {
     brave_import_watch: Option<(BraveExportWatch, PathBuf, Instant)>,
     brave_import_next_poll: Instant,
     browser_last_seen: Option<Instant>,
+    agent_client_name: String,
+    agent_token_once: Option<Zeroizing<String>>,
+    agent_token_revealed: bool,
+    agent_grant_client_id: String,
+    agent_grant_credential_id: String,
+    agent_grant_destination: String,
+    agent_grant_repository: String,
+    agent_grant_action: String,
+    agent_grant_use_limit: String,
 }
 
 impl App {
@@ -326,8 +367,13 @@ impl App {
             create: !path.exists(),
             path,
             demo,
-            dark_mode: demo
-                || std::fs::read_to_string(appearance_path()).ok().as_deref() != Some("light"),
+            appearance: if demo {
+                Appearance::default()
+            } else {
+                std::fs::read_to_string(appearance_path())
+                    .map(|value| Appearance::parse(&value))
+                    .unwrap_or_default()
+            },
             vault: None,
             key: None,
             vault_lock: None,
@@ -373,6 +419,15 @@ impl App {
             brave_import_watch: None,
             brave_import_next_poll: Instant::now(),
             browser_last_seen: None,
+            agent_client_name: String::new(),
+            agent_token_once: None,
+            agent_token_revealed: false,
+            agent_grant_client_id: String::new(),
+            agent_grant_credential_id: String::new(),
+            agent_grant_destination: String::new(),
+            agent_grant_repository: String::new(),
+            agent_grant_action: String::new(),
+            agent_grant_use_limit: String::new(),
         };
         if demo {
             let mut vault = Vault::new();
@@ -402,6 +457,17 @@ impl App {
                 }
                 vault.add_entry(e);
             }
+            let mut api = VaultEntry::new("Example API", "", "", "SYNTHETIC-DEMO-API-KEY");
+            api.kind = "API key".into();
+            api.category = "Work".into();
+            api.api_key.provider = "Example".into();
+            api.api_key.account = "Demo project".into();
+            api.api_key.api_origin = "https://api.example.test".into();
+            api.api_key.source_url = "https://example.test/settings/keys".into();
+            api.url = "https://example.test/dashboard".into();
+            api.notes =
+                "Synthetic demonstration only. This entry is not connected to an agent.".into();
+            vault.add_entry(api);
             app.selected = vault.entries.first().map(|e| e.id.clone());
             app.vault = Some(vault);
             app.create = false;
@@ -410,15 +476,15 @@ impl App {
         app
     }
 
-    fn change_appearance(&mut self, ctx: &egui::Context, dark: bool) {
-        self.dark_mode = dark;
-        theme(ctx, dark);
+    fn change_appearance(&mut self, ctx: &egui::Context, appearance: Appearance) {
+        self.appearance = appearance;
+        theme(ctx, appearance);
         ctx.request_repaint();
         if !self.demo {
             let path = appearance_path();
             if let Err(error) = self
                 .check_export_path(&path)
-                .and_then(|_| save_appearance(&path, dark))
+                .and_then(|_| save_appearance(&path, appearance))
             {
                 self.error = Some(format!("Appearance changed for this session, but the preference could not be saved: {error}"));
             }
@@ -490,10 +556,15 @@ impl App {
         self.reveal = false;
     }
     fn add_password(&mut self) {
+        self.add_entry("Login");
+    }
+
+    fn add_entry(&mut self, kind: &str) {
         if self.editing.is_some() {
             return;
         }
         let mut entry = VaultEntry::new("", "", "", "");
+        entry.kind = kind.into();
         if let View::Group(group) = &self.view {
             entry.category.clone_from(group);
         }
@@ -503,17 +574,34 @@ impl App {
     }
     fn password_actions(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(self.editing.is_none(), |ui| {
+            let width = ui.available_width();
             let add = ui
-                .add_sized([ui.available_width(), 44.0], primary(ui, "Add password"))
+                .add_sized([width, 44.0], primary(ui, "Add password"))
                 .on_hover_text("Add password (Ctrl+N)");
             self.track("add-password", "Add password", "button", &add);
             if add.clicked() {
                 self.add_password();
             }
-            let import = ui.add_sized(
-                [ui.available_width(), 40.0],
-                egui::Button::new("Import from browser…"),
+            let types = ui.menu_button("Add API key or note", |ui| {
+                for (kind, label, id) in [
+                    ("API key", "API key", "add-api-key"),
+                    ("Secure note", "Secure note", "add-secure-note"),
+                ] {
+                    let response = ui.button(label);
+                    self.track(id, label, "button", &response);
+                    if response.clicked() {
+                        self.add_entry(kind);
+                        ui.close_menu();
+                    }
+                }
+            });
+            self.track(
+                "add-entry-types",
+                "Add API key or note",
+                "button",
+                &types.response,
             );
+            let import = ui.add_sized([width, 40.0], egui::Button::new("Import from browser…"));
             self.track("import-browser", "Import from browser", "button", &import);
             if import.clicked() {
                 self.open_browser_guide(false);
@@ -714,7 +802,7 @@ impl App {
             }
         }
         ui.label(self.browser_status());
-        ui.label(RichText::new("Enabling this does not install the extension or import passwords. Saving a submitted login still needs your approval in RustyVault.").small().color(colors.muted));
+        ui.label(RichText::new("Enabling this does not install the extension or import passwords. Saving a submitted login still needs your approval in Razkeep.").small().color(colors.muted));
     }
 
     fn browser_import_dialog(&mut self, ctx: &egui::Context, focus_new: bool) {
@@ -735,7 +823,7 @@ impl App {
                     .max_height((ctx.screen_rect().height() - 220.0).clamp(240.0, 480.0))
                     .show(ui, |ui| {
                         ui.label(if self.browser_setup_only {
-                            "Connect your browser to save and fill logins with RustyVault."
+                            "Connect your browser to save and fill logins with Razkeep."
                         } else {
                             "Bring saved passwords into this vault using your browser's password export."
                         });
@@ -763,7 +851,7 @@ impl App {
                             ui.label(RichText::new("2. Approve the export in Brave").strong());
                             ui.label("In Brave's Export passwords section, choose Download file and complete any Windows authentication.");
                             ui.label(RichText::new("3. Save to Downloads, then review here").strong());
-                            ui.label("RustyVault detects the new password export automatically. Keep this vault unlocked until the review appears.");
+                            ui.label("Razkeep detects the new password export automatically. Keep this vault unlocked until the review appears.");
                             if let Some((_, directory, _)) = &self.brave_import_watch {
                                 ui.label(RichText::new("Waiting for your Brave export...").strong());
                                 ui.label(directory.to_string_lossy().as_ref());
@@ -819,7 +907,7 @@ impl App {
             self.setup_browser_connection();
         }
         ui.add_space(8.0);
-        ui.label(RichText::new("2. Add the RustyVault extension").strong());
+        ui.label(RichText::new("2. Add the Razkeep extension").strong());
         if let Some(path) = &self.browser_setup_path {
             ui.label("Use this extension folder:");
             ui.label(path.to_string_lossy().as_ref());
@@ -867,13 +955,19 @@ impl App {
         self.browser = None;
         self.browser_failed = false;
         self.browser_last_seen = None;
+        self.agent_token_once = None;
+        self.agent_token_revealed = false;
         self.browser_import_open = false;
         self.browser_setup_only = false;
         self.browser_import_pending = false;
         self.brave_import_watch = None;
         self.browser_setup_path = None;
         ctx.memory_mut(|m| m.data.clear());
+        apply_palette(ctx, self.appearance);
         self.clear_clipboard();
+        if let Some(vault) = &mut self.vault {
+            vault.suspend_agent_use();
+        }
         self.vault = None;
         self.key = None;
         self.vault_lock = None;
@@ -920,7 +1014,7 @@ impl App {
         let guard = match guard {
             Ok(guard) => guard,
             Err(_) => {
-                self.error=Some("Could not lock this vault. Close other RustyVault windows and check folder permissions.".into());
+                self.error=Some("Could not lock this vault. Close other Razkeep windows and check folder permissions.".into());
                 return;
             }
         };
@@ -989,13 +1083,10 @@ impl App {
                 .tint(colors.brand),
             );
             ui.add_space(8.0);
-            ui.label(RichText::new("RustyVault").font(display(36.0)));
+            ui.label(RichText::new("Razkeep").font(display(36.0)));
             ui.label(RichText::new("Your passwords. On your computer.").color(colors.muted));
             ui.add_space(16.0);
-            egui::Frame::none()
-                .fill(colors.surface)
-                .rounding(ui.visuals().window_rounding)
-                .stroke(egui::Stroke::new(1.0_f32, colors.border))
+            colors.frame()
                 .inner_margin(24.0)
                 .show(ui, |ui| {
                     ui.set_width(336.0);
@@ -1096,6 +1187,7 @@ impl App {
         let colors = Palette::get(ui.ctx());
         let (name, bytes): (&str, &[u8]) = match &view {
             View::All => ("layers", include_bytes!("../assets/icons/layers.svg")),
+            View::ApiKeys => ("api-keys", include_bytes!("../assets/icons/key-round.svg")),
             View::Favorites => ("star", include_bytes!("../assets/icons/star.svg")),
             View::Trash => ("trash", include_bytes!("../assets/icons/trash-2.svg")),
             View::Health => ("health", include_bytes!("../assets/icons/shield-check.svg")),
@@ -1124,13 +1216,16 @@ impl App {
                 )
                 .shortcut_text(count.map(|value| value.to_string()).unwrap_or_default())
                 .selected(self.view == view)
-                .rounding(CONTROL_RADIUS)
+                .rounding(colors.theme.radius())
                 .fill(if self.view == view {
                     colors.warm
                 } else {
                     egui::Color32::TRANSPARENT
                 })
-                .stroke(egui::Stroke::NONE)
+                .stroke(egui::Stroke::new(
+                    colors.theme.stroke_width(),
+                    colors.border,
+                ))
                 .truncate()
                 .min_size(Vec2::new(ui.available_width(), 36.0)),
             )
@@ -1185,35 +1280,18 @@ impl App {
                         .fit_to_exact_size(Vec2::splat(20.0))
                         .tint(colors.brand),
                     );
-                    ui.label(RichText::new("RustyVault").font(display(20.0)));
+                    ui.label(RichText::new("Razkeep").font(display(20.0)));
                 });
+                if colors.theme == Theme::InkLemon {
+                    let (rule, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 4.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(rule, 0.0, colors.action);
+                }
                 ui.add_space(if compact { 8.0 } else { 16.0 });
                 self.password_actions(ui);
                 ui.add_space(if compact { 8.0 } else { 16.0 });
-                ui.label(RichText::new("My vault").small().color(colors.muted));
-                ui.add_space(4.0);
-                self.nav(ui, "All entries", View::All, Some(count));
-                self.nav(ui, "Favorites", View::Favorites, Some(favorite_count));
-                self.nav(ui, "Trash", View::Trash, Some(trash_count));
-                ui.add_space(if compact { 8.0 } else { 16.0 });
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Groups").small().color(colors.muted));
-                    ui.menu_button("Add…", |ui| {
-                        form_field(ui, "Group name", &mut self.group_name, false);
-                        if ui.button("Create group").clicked() && !self.group_name.trim().is_empty()
-                        {
-                            let mut next = self.vault.as_ref().unwrap().clone();
-                            let name = self.group_name.trim().to_owned();
-                            if !next.groups.contains(&name) {
-                                next.groups.push(name);
-                            }
-                            if self.commit(next, "Group created") {
-                                self.group_name.clear();
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                });
                 let footer_rect = egui::Rect::from_min_max(
                     egui::pos2(ui.max_rect().left(), ui.max_rect().bottom() - 196.0),
                     ui.max_rect().max,
@@ -1222,6 +1300,32 @@ impl App {
                     .min_scrolled_height(0.0)
                     .max_height((footer_rect.top() - ui.cursor().top() - 8.0).max(0.0))
                     .show(ui, |ui| {
+                        ui.label(RichText::new("My vault").small().color(colors.muted));
+                        ui.add_space(4.0);
+                        self.nav(ui, "All entries", View::All, Some(count));
+                        self.nav(ui, "API keys", View::ApiKeys, None);
+                        self.nav(ui, "Favorites", View::Favorites, Some(favorite_count));
+                        self.nav(ui, "Trash", View::Trash, Some(trash_count));
+                        ui.add_space(if compact { 8.0 } else { 16.0 });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Groups").small().color(colors.muted));
+                            ui.menu_button("Add…", |ui| {
+                                form_field(ui, "Group name", &mut self.group_name, false);
+                                if ui.button("Create group").clicked()
+                                    && !self.group_name.trim().is_empty()
+                                {
+                                    let mut next = self.vault.as_ref().unwrap().clone();
+                                    let name = self.group_name.trim().to_owned();
+                                    if !next.groups.contains(&name) {
+                                        next.groups.push(name);
+                                    }
+                                    if self.commit(next, "Group created") {
+                                        self.group_name.clear();
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                        });
                         for group in &groups {
                             self.nav(ui, group, View::Group(group.clone()), None);
                         }
@@ -1239,7 +1343,8 @@ impl App {
                         .id_salt("nav-footer")
                         .max_rect(footer_rect),
                 );
-                footer.separator();
+                let separator = footer.separator();
+                self.track("nav-footer", "Navigation footer", "separator", &separator);
                 footer.add_space(8.0);
                 self.nav(&mut footer, "Password health", View::Health, None);
                 self.nav(&mut footer, "Generator", View::Generator, None);
@@ -1268,6 +1373,7 @@ impl App {
             .filter(|e| match &self.view {
                 View::Trash => e.deleted_at.is_some(),
                 View::Favorites => e.deleted_at.is_none() && e.favorite,
+                View::ApiKeys => e.deleted_at.is_none() && e.is_api_key(),
                 View::Group(g) => {
                     e.deleted_at.is_none()
                         && (e.category == *g || e.category.starts_with(&format!("{g}/")))
@@ -1280,6 +1386,12 @@ impl App {
                 service: e.service.clone(),
                 subtitle: if e.kind == "Secure note" {
                     "Secure note".into()
+                } else if e.is_api_key() {
+                    if e.api_key.account.is_empty() {
+                        "API key".into()
+                    } else {
+                        format!("API key · {}", e.api_key.account)
+                    }
                 } else {
                     e.username_or_email().into()
                 },
@@ -1299,74 +1411,113 @@ impl App {
         } else {
             304.0
         };
-        let r = egui::SidePanel::left("entry-list")
-            .exact_width(width)
-            .resizable(false)
-            .frame(
-                egui::Frame::none()
-                    .fill(colors.background)
-                    .inner_margin(16.0),
-            )
-            .show(ctx, |ui| {
-                if self.confirmation.is_some()
-                    || self.pending_import.is_some()
-                    || self.browser_import_open
-                {
-                    ui.disable();
-                }
-                ui.label(RichText::new(self.view.title()).font(display(20.0)));
-                ui.add_space(16.0);
-                let r = ui
-                    .scope(|ui| {
-                        ui.visuals_mut().widgets.inactive.bg_stroke =
-                            egui::Stroke::new(1.0_f32, colors.control_border);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.query)
-                                .margin(INPUT_PADDING)
-                                .id(egui::Id::new("search"))
-                                .min_size(Vec2::new(0.0, 44.0))
-                                .vertical_align(egui::Align::Center)
-                                .hint_text("Search entries")
-                                .desired_width(f32::INFINITY),
-                        )
-                    })
-                    .inner;
-                self.track("search", "Search your vault", "textbox", &r);
-                ui.label(
-                    RichText::new(format!("{} entries", entries.len()))
-                        .small()
-                        .color(colors.muted),
-                );
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if entries.is_empty() {
-                        ui.add_space(24.0);
-                        ui.label(if self.query.is_empty() {
-                            "No entries here yet"
-                        } else {
-                            "No matching entries"
-                        });
-                        if !self.query.is_empty() && ui.button("Clear search").clicked() {
-                            self.query.clear();
-                        }
+        let shelf = colors.theme == Theme::CandyCloud && self.editing.is_none();
+        let mut contents = |ui: &mut egui::Ui| {
+            colors.canvas(ui);
+            if self.confirmation.is_some()
+                || self.pending_import.is_some()
+                || self.browser_import_open
+            {
+                ui.disable();
+            }
+            ui.label(RichText::new(self.view.title()).font(display(20.0)));
+            ui.add_space(16.0);
+            let r = ui
+                .scope(|ui| {
+                    ui.visuals_mut().widgets.inactive.bg_stroke =
+                        egui::Stroke::new(1.0_f32, colors.control_border);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .margin(INPUT_PADDING)
+                            .id(egui::Id::new("search"))
+                            .min_size(Vec2::new(0.0, 44.0))
+                            .vertical_align(egui::Align::Center)
+                            .hint_text("Search entries")
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+                .inner;
+            self.track("search", "Search your vault", "textbox", &r);
+            ui.label(
+                RichText::new(format!("{} entries", entries.len()))
+                    .small()
+                    .color(colors.muted),
+            );
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if entries.is_empty() {
+                    ui.add_space(24.0);
+                    ui.label(if self.query.is_empty() {
+                        "No entries here yet"
+                    } else {
+                        "No matching entries"
+                    });
+                    if !self.query.is_empty() && ui.button("Clear search").clicked() {
+                        self.query.clear();
                     }
-                    for (index, entry) in entries.iter().enumerate() {
-                        let selected = self.selected.as_ref() == Some(&entry.id);
-                        let response =
-                            egui::Frame::none()
+                }
+                let columns = if shelf {
+                    if ui.available_width() > 850.0 {
+                        3
+                    } else {
+                        2
+                    }
+                } else {
+                    1
+                };
+                let card_width =
+                    (ui.available_width() - 12.0 * (columns - 1) as f32) / columns as f32;
+                egui::Grid::new("entry-cards")
+                    .num_columns(columns)
+                    .spacing([12.0, if shelf { 12.0 } else { 8.0 }])
+                    .show(ui, |ui| {
+                        for (index, entry) in entries.iter().enumerate() {
+                            let selected = self.selected.as_ref() == Some(&entry.id);
+                            let response = colors
+                                .frame()
                                 .fill(if selected {
                                     colors.warm
+                                } else if matches!(
+                                    colors.theme,
+                                    Theme::CandyCloud | Theme::InkLemon
+                                ) {
+                                    colors.surface
                                 } else {
                                     colors.background
                                 })
-                                .stroke(egui::Stroke::NONE)
+                                .stroke(egui::Stroke::new(
+                                    if selected {
+                                        2.0
+                                    } else if colors.theme == Theme::TypeFoundry {
+                                        0.0
+                                    } else {
+                                        colors.theme.stroke_width()
+                                    },
+                                    if selected {
+                                        colors.brand
+                                    } else {
+                                        colors.border
+                                    },
+                                ))
                                 .rounding(ui.visuals().widgets.inactive.rounding)
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
-                                    ui.set_min_width(ui.available_width());
+                                    ui.set_width(
+                                        (card_width
+                                            - 16.0
+                                            - 2.0 * colors.theme.stroke_width().max(2.0))
+                                        .max(80.0),
+                                    );
+                                    if shelf {
+                                        ui.set_min_height(62.0);
+                                    }
                                     ui.horizontal(|ui| {
                                         egui::Frame::none()
-                                            .fill(colors.border)
+                                            .fill(if colors.theme == Theme::TypeFoundry {
+                                                colors.background
+                                            } else {
+                                                colors.warm
+                                            })
                                             .rounding(ui.visuals().widgets.inactive.rounding)
                                             .inner_margin(8.0)
                                             .show(ui, |ui| {
@@ -1432,64 +1583,96 @@ impl App {
                                     });
                                 })
                                 .response;
-                        let r = ui.interact(
-                            response.rect,
-                            ui.id().with(&entry.id),
-                            if self.editing.is_none() {
-                                egui::Sense::click()
-                            } else {
-                                egui::Sense::hover()
-                            },
-                        );
-                        r.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::SelectableLabel,
-                                ui.is_enabled() && self.editing.is_none(),
-                                selected,
-                                &entry.service,
-                            )
-                        });
-                        if r.hovered() && !selected {
-                            ui.painter().rect_stroke(
-                                r.rect,
-                                CONTROL_RADIUS,
-                                egui::Stroke::new(1.0_f32, colors.border),
+                            let r = ui.interact(
+                                response.rect,
+                                ui.id().with(&entry.id),
+                                if self.editing.is_none() {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
                             );
-                        }
-                        if r.has_focus() {
-                            ui.painter().rect_stroke(
-                                r.rect,
-                                10.0,
-                                egui::Stroke::new(2.0_f32, colors.accent),
-                            );
-                        }
-                        self.track(&format!("entry-{index}"), &entry.service, "button", &r);
-                        if r.clicked() {
-                            if self.editing.is_some() {
-                                self.confirmation = Some(Confirm::Discard);
-                            } else {
-                                self.selected = Some(entry.id.clone());
-                                self.reveal = false;
-                                self.error = None;
+                            r.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    ui.is_enabled() && self.editing.is_none(),
+                                    selected,
+                                    &entry.service,
+                                )
+                            });
+                            if r.hovered() && !selected {
+                                ui.painter().rect_stroke(
+                                    r.rect,
+                                    colors.theme.radius(),
+                                    egui::Stroke::new(1.0_f32, colors.border),
+                                );
                             }
-                        }
-                        if r.double_clicked() && self.view != View::Trash && self.editing.is_none()
-                        {
-                            if let Some(e) = self
-                                .vault
-                                .as_ref()
-                                .unwrap()
-                                .entries
-                                .iter()
-                                .find(|e| e.id == entry.id)
-                                .cloned()
+                            if r.has_focus() {
+                                ui.painter().rect_stroke(
+                                    r.rect,
+                                    colors.theme.radius(),
+                                    egui::Stroke::new(2.0_f32, colors.accent),
+                                );
+                            }
+                            self.track(&format!("entry-{index}"), &entry.service, "button", &r);
+                            if r.clicked() {
+                                if self.editing.is_some() {
+                                    self.confirmation = Some(Confirm::Discard);
+                                } else {
+                                    self.selected = Some(entry.id.clone());
+                                    self.reveal = false;
+                                    self.error = None;
+                                }
+                            }
+                            if r.double_clicked()
+                                && self.view != View::Trash
+                                && self.editing.is_none()
                             {
-                                self.edit(e);
+                                if let Some(e) = self
+                                    .vault
+                                    .as_ref()
+                                    .unwrap()
+                                    .entries
+                                    .iter()
+                                    .find(|e| e.id == entry.id)
+                                    .cloned()
+                                {
+                                    self.edit(e);
+                                }
+                            }
+                            if colors.theme == Theme::TypeFoundry {
+                                ui.painter().line_segment(
+                                    [r.rect.left_bottom(), r.rect.right_bottom()],
+                                    egui::Stroke::new(1.0_f32, colors.border),
+                                );
+                            }
+                            if (index + 1) % columns == 0 {
+                                ui.end_row();
                             }
                         }
-                    }
-                });
+                    });
             });
+        };
+        let frame = egui::Frame::none()
+            .fill(colors.background)
+            .inner_margin(16.0);
+        let r = if shelf {
+            egui::TopBottomPanel::top("entry-shelf")
+                .exact_height(if ctx.screen_rect().height() < 750.0 {
+                    250.0
+                } else {
+                    320.0
+                })
+                .resizable(false)
+                .frame(frame)
+                .show(ctx, &mut contents)
+        } else {
+            egui::SidePanel::left("entry-list")
+                .exact_width(width)
+                .resizable(false)
+                .frame(frame)
+                .show(ctx, &mut contents)
+        };
         self.track("entry-list", "Entries", "region", &r.response);
     }
 }
@@ -1506,15 +1689,15 @@ impl App {
                 .iter()
                 .any(|entry| entry.deleted_at.is_none());
             ui.heading(if empty {
-                "Your passwords, in one place"
+                "Your passwords and API keys, in one place"
             } else {
                 "No entry selected"
             });
             ui.label(
                 RichText::new(if empty {
-                    "Add your first password or bring your saved passwords from a browser."
+                    "Add a password or API key, or import your saved credentials."
                 } else {
-                    "Choose an entry, add a password, or import from your browser."
+                    "Choose an entry, add a credential, or import from your browser."
                 })
                 .color(colors.muted),
             );
@@ -1527,6 +1710,11 @@ impl App {
                 self.track("empty-add-password", "Add password", "button", &add);
                 if add.clicked() {
                     self.add_password();
+                }
+                let api_key = ui.button("Add API key");
+                self.track("empty-add-api-key", "Add API key", "button", &api_key);
+                if api_key.clicked() {
+                    self.add_entry("API key");
                 }
                 let import = ui.add_sized(
                     [ui.available_width().min(360.0), 40.0],
@@ -1547,7 +1735,7 @@ impl App {
         ui.horizontal(|ui| {
             egui::Frame::none()
                 .fill(colors.warm)
-                .rounding(12.0)
+                .rounding(colors.theme.radius())
                 .inner_margin(12.0)
                 .show(ui, |ui| {
                     ui.add_sized(
@@ -1592,7 +1780,14 @@ impl App {
         });
         ui.add_space(24.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Account details").color(colors.secondary));
+            ui.label(
+                RichText::new(if entry.is_api_key() {
+                    "API key details"
+                } else {
+                    "Account details"
+                })
+                .color(colors.secondary),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if entry.deleted_at.is_some() {
                     if ui.button("Delete forever…").clicked() {
@@ -1621,13 +1816,18 @@ impl App {
                             }
                         });
                         ui.menu_button("View", |ui| {
-                            if ui
-                                .button(if self.reveal {
-                                    "Hide password"
-                                } else {
-                                    "Reveal password"
-                                })
-                                .clicked()
+                            if entry.kind != "Secure note"
+                                && ui
+                                    .button(if entry.is_api_key() && self.reveal {
+                                        "Hide API key"
+                                    } else if entry.is_api_key() {
+                                        "Reveal API key"
+                                    } else if self.reveal {
+                                        "Hide password"
+                                    } else {
+                                        "Reveal password"
+                                    })
+                                    .clicked()
                             {
                                 self.reveal = !self.reveal;
                                 ui.close_menu();
@@ -1705,49 +1905,54 @@ impl App {
                     if ui.button("Edit").clicked() {
                         self.edit(entry.clone());
                     }
-                    let label = if entry.password.is_empty() {
+                    let label = if entry.kind == "Secure note" || entry.password.is_empty() {
                         "Copy note"
+                    } else if entry.is_api_key() {
+                        "Copy API key"
                     } else {
                         "Copy password"
                     };
                     let response = ui.add(primary(ui, label));
                     self.track("copy-entry", label, "button", &response);
                     if response.clicked() {
-                        self.copy(if entry.password.is_empty() {
-                            &entry.notes
-                        } else {
-                            &entry.password
-                        });
+                        self.copy(
+                            if entry.kind == "Secure note" || entry.password.is_empty() {
+                                &entry.notes
+                            } else {
+                                &entry.password
+                            },
+                        );
                     }
                 }
             });
         });
         ui.add_space(12.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Frame::none()
-                .fill(colors.surface)
-                .rounding(12.0)
-                .inner_margin(20.0)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    if !entry.username.is_empty() {
-                        self.detail_field(ui, "Username", &entry.username, false);
-                    }
-                    if !entry.email.is_empty() {
-                        self.detail_field(ui, "Email", &entry.email, false);
-                    }
-                    if !entry.password.is_empty() {
-                        self.detail_field(
-                            ui,
-                            "Password",
-                            if self.reveal {
-                                &entry.password
-                            } else {
-                                "••••••••••••••••"
-                            },
-                            true,
-                        );
+            colors.frame().inner_margin(20.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if !entry.username.is_empty() {
+                    self.detail_field(ui, "Username", &entry.username, false);
+                }
+                if !entry.email.is_empty() {
+                    self.detail_field(ui, "Email", &entry.email, false);
+                }
+                if !entry.password.is_empty() && entry.kind != "Secure note" {
+                    self.detail_field(
+                        ui,
+                        if entry.is_api_key() {
+                            "API key"
+                        } else {
+                            "Password"
+                        },
+                        if self.reveal {
+                            &entry.password
+                        } else {
+                            "••••••••••••••••"
+                        },
+                        true,
+                    );
+                    if entry.is_login() {
                         ui.label(
                             RichText::new(if self.weak.contains(&entry.id) {
                                 "Weak password · consider replacing it"
@@ -1761,12 +1966,34 @@ impl App {
                                 colors.success
                             }),
                         );
-                        ui.add_space(8.0);
                     }
-                    if !entry.url.is_empty() {
-                        self.detail_field(ui, "Website", &entry.url, false);
+                    ui.add_space(8.0);
+                }
+                if entry.is_api_key() {
+                    for (label, value) in [
+                        ("Provider", &entry.api_key.provider),
+                        ("Account or project", &entry.api_key.account),
+                        ("API origin", &entry.api_key.api_origin),
+                        ("Source page", &entry.api_key.source_url),
+                    ] {
+                        if !value.is_empty() {
+                            self.detail_field(ui, label, value, false);
+                        }
                     }
-                });
+                }
+                if !entry.url.is_empty() {
+                    self.detail_field(
+                        ui,
+                        if entry.is_api_key() {
+                            "Dashboard"
+                        } else {
+                            "Website"
+                        },
+                        &entry.url,
+                        false,
+                    );
+                }
+            });
             ui.add_space(20.0);
             if !entry.tags.is_empty() {
                 ui.label(RichText::new("Tags").color(colors.muted));
@@ -1845,8 +2072,26 @@ impl App {
                             ui.label(&revision.email);
                             ui.label(&revision.url);
                             ui.label(&revision.notes);
-                            if ui.button("Copy previous password").clicked() {
-                                self.copy(&revision.password);
+                            let kind = revision.kind.as_deref().unwrap_or(&entry.kind);
+                            if kind == "API key" {
+                                ui.label(&revision.api_key.provider);
+                                ui.label(&revision.api_key.account);
+                                ui.label(&revision.api_key.api_origin);
+                                ui.label(&revision.api_key.source_url);
+                            }
+                            if ui
+                                .button(match kind {
+                                    "API key" => "Copy previous API key",
+                                    "Secure note" => "Copy previous note",
+                                    _ => "Copy previous password",
+                                })
+                                .clicked()
+                            {
+                                self.copy(if kind == "Secure note" {
+                                    &revision.notes
+                                } else {
+                                    &revision.password
+                                });
                             }
                             ui.label(format!("{} custom fields", revision.fields.len()));
                             if ui.button("Restore this version…").clicked() {
@@ -1885,8 +2130,12 @@ impl App {
                 );
                 if !secret {
                     let copy_label = format!("Copy {}", label.to_lowercase());
-                    let copy =
-                        ui.add_sized([104.0, 32.0], egui::Button::new(&copy_label).frame(false));
+                    let copy = ui
+                        .add_sized(
+                            [104.0, 32.0],
+                            egui::Button::new(&copy_label).frame(false).truncate(),
+                        )
+                        .on_hover_text(&copy_label);
                     if ui.clip_rect().contains_rect(copy.rect) {
                         self.track(&format!("copy-{label}"), &copy_label, "button", &copy);
                     }
@@ -1914,6 +2163,10 @@ impl App {
         let note = entry.kind == "Secure note";
         ui.heading(if note {
             "Secure note"
+        } else if entry.is_api_key() && is_new {
+            "Add API key"
+        } else if entry.is_api_key() {
+            "Edit API key"
         } else if is_new {
             "Add password"
         } else {
@@ -1926,7 +2179,13 @@ impl App {
         ui.add_space(12.0);
         let mut save = false;
         ui.horizontal(|ui| {
-            let label = if note { "Save note" } else { "Save password" };
+            let label = if note {
+                "Save note"
+            } else if entry.is_api_key() {
+                "Save API key"
+            } else {
+                "Save password"
+            };
             let response = ui.add_sized([144.0, 40.0], primary(ui, label));
             self.track("save-entry", label, "button", &response);
             save = response.clicked();
@@ -1944,26 +2203,33 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label("Type");
-                    egui::ComboBox::from_id_salt("kind")
+                    let previous_kind = entry.kind.clone();
+                    let response = egui::ComboBox::from_id_salt("kind")
                         .selected_text(if entry.kind.is_empty() || entry.kind == "Login" {
                             "Password"
                         } else {
                             &entry.kind
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut entry.kind, "Login".into(), "Password");
-                            ui.selectable_value(
-                                &mut entry.kind,
-                                "Secure note".into(),
-                                "Secure note",
-                            );
+                            for (kind, label, id) in [
+                                ("Login", "Password", "entry-kind-login"),
+                                ("API key", "API key", "entry-kind-api"),
+                                ("Secure note", "Secure note", "entry-kind-note"),
+                            ] {
+                                let response = ui.selectable_value(&mut entry.kind, kind.into(), label);
+                                self.track(id, label, "option", &response);
+                            }
                         })
                         .response
                         .labelled_by(label.id);
+                    self.track("entry-kind", "Type", "combobox", &response);
+                    if entry.kind != previous_kind {
+                        self.reveal = false;
+                    }
                 });
                 form_field(
                     ui,
-                    if entry.kind == "Secure note" {
+                    if !entry.is_login() {
                         "Name"
                     } else {
                         "Website or name"
@@ -1972,7 +2238,7 @@ impl App {
                     false,
                 );
                 if entry.kind != "Secure note" {
-                    ui.label(
+                    if entry.is_login() { ui.label(
                         RichText::new("Use example.com or an account name.")
                             .small()
                             .color(colors.muted),
@@ -1982,10 +2248,12 @@ impl App {
                     } else {
                         form_field(ui, "Username or email", &mut entry.username, false);
                     }
-                    form_field(ui, "Password", &mut entry.password, !self.reveal);
+                    }
+                    form_field(ui, if entry.is_api_key() { "API key" } else { "Password" }, &mut entry.password, !self.reveal);
                     ui.horizontal(|ui| {
-                        checkbox(ui, &mut self.reveal, "Show password");
-                        if ui.button("Generate password").clicked() {
+                        let response = checkbox(ui, &mut self.reveal, if entry.is_api_key() { "Show API key" } else { "Show password" });
+                        self.track("show-secret", if entry.is_api_key() { "Show API key" } else { "Show password" }, "checkbox", &response);
+                        if entry.is_login() && ui.button("Generate password").clicked() {
                             entry.password = generate_password(&self.config);
                         }
                     });
@@ -2000,7 +2268,7 @@ impl App {
                     .labelled_by(label.id);
                 }
                 ui.add_space(8.0);
-                let separate_website = entry.kind != "Secure note"
+                let separate_website = entry.is_login()
                     && !entry.service.trim().is_empty()
                     && inferred_website(&entry.service).is_none();
                 if separate_website {
@@ -2026,17 +2294,24 @@ impl App {
                 egui::CollapsingHeader::new("Optional details")
                     .id_salt((&entry.id, "optional-details"))
                     .show(ui, |ui| {
-                        if !separate_website {
+                        if entry.is_api_key() {
+                            form_field(ui, "Provider (optional)", &mut entry.api_key.provider, false);
+                            form_field(ui, "Account or project (optional)", &mut entry.api_key.account, false);
+                            form_field(ui, "Dashboard URL (optional)", &mut entry.url, false);
+                            form_field(ui, "API origin (optional)", &mut entry.api_key.api_origin, false);
+                            ui.label(RichText::new("Use https://api.example.com without a path. This address is stored for reference; it does not give agents access.").small().color(colors.muted));
+                            form_field(ui, "Source page (optional)", &mut entry.api_key.source_url, false);
+                        } else if !separate_website {
                             form_field(ui, "Website URL (optional)", &mut entry.url, false);
                         }
-                        if self.editor_uses_email {
+                        if entry.is_login() && self.editor_uses_email {
                             form_field(
                                 ui,
                                 "Separate username (optional)",
                                 &mut entry.username,
                                 false,
                             );
-                        } else {
+                        } else if entry.is_login() {
                             form_field(ui, "Separate email (optional)", &mut entry.email, false);
                         }
                         form_field(ui, "Group", &mut entry.category, false);
@@ -2117,12 +2392,12 @@ impl App {
             });
         let mut saved = false;
         if save {
-            if entry.kind != "Secure note" && !entry.url.is_empty() && !entry.url.contains("://") {
+            if entry.is_login() && !entry.url.is_empty() && !entry.url.contains("://") {
                 if let Some(website) = inferred_website(&entry.url) {
                     entry.url = website;
                 }
             }
-            if is_new && entry.kind != "Secure note" && entry.url.is_empty() {
+            if is_new && entry.is_login() && entry.url.is_empty() {
                 if let Some(website) = inferred_website(&entry.service) {
                     entry.url = website;
                 }
@@ -2154,6 +2429,8 @@ impl App {
                         next,
                         if entry.kind == "Secure note" {
                             "Secure note saved"
+                        } else if entry.is_api_key() {
+                            "API key saved"
                         } else {
                             "Password saved"
                         },
@@ -2189,18 +2466,14 @@ impl App {
                 .changed();
         });
         ui.add_space(16.0);
-        egui::Frame::none()
-            .fill(colors.surface)
-            .rounding(ui.visuals().window_rounding)
-            .inner_margin(20.0)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(&self.generated)
-                        .monospace()
-                        .size(22.0)
-                        .color(colors.accent),
-                );
-            });
+        colors.frame().inner_margin(20.0).show(ui, |ui| {
+            ui.label(
+                RichText::new(&self.generated)
+                    .monospace()
+                    .size(22.0)
+                    .color(colors.accent),
+            );
+        });
         ui.add_space(16.0);
         if self.passphrase {
             changed |= ui
@@ -2276,22 +2549,24 @@ impl App {
         let mut passwords = std::collections::HashMap::new();
         for e in entries
             .iter()
-            .filter(|e| e.deleted_at.is_none() && !e.password.is_empty())
+            .filter(|e| e.deleted_at.is_none() && e.is_login() && !e.password.is_empty())
         {
             *passwords.entry(e.password.as_str()).or_insert(0usize) += 1;
         }
         let reused: HashSet<_> = entries
             .iter()
             .filter(|e| {
-                passwords
-                    .get(e.password.as_str())
-                    .is_some_and(|count| *count > 1)
+                e.deleted_at.is_none()
+                    && e.is_login()
+                    && passwords
+                        .get(e.password.as_str())
+                        .is_some_and(|count| *count > 1)
             })
             .map(|e| e.id.clone())
             .collect();
         let active: Vec<_> = entries
             .iter()
-            .filter(|e| e.deleted_at.is_none())
+            .filter(|e| e.deleted_at.is_none() && e.is_login())
             .map(|e| (e.id.clone(), e.service.clone(), e.is_expired()))
             .collect();
         ui.heading("Password health");
@@ -2358,7 +2633,7 @@ impl App {
             && self
                 .vault
                 .as_ref()
-                .is_some_and(|v| v.settings.browser_enabled);
+                .is_some_and(|v| v.settings.browser_enabled || v.settings.agent_service_enabled);
         if !enabled {
             self.browser = None;
             self.browser_failed = false;
@@ -2388,8 +2663,42 @@ impl App {
                 || self.browser_import_open
             {
                 BrowserResponse::error(
-                    "Finish the current edit or dialog in RustyVault, then try again",
+                    "Finish the current edit or dialog in Razkeep, then try again",
                 )
+            } else if let BrowserRequest::GithubIssue {
+                client_token,
+                credential_id,
+                repository,
+                title,
+                body,
+            } = &incoming.request
+            {
+                if !self
+                    .vault
+                    .as_ref()
+                    .is_some_and(|vault| vault.settings.agent_service_enabled)
+                {
+                    BrowserResponse::error("Local agent service is disabled")
+                } else {
+                    match self.vault.as_mut().unwrap().execute_github_issue(
+                        client_token,
+                        credential_id,
+                        rusty_vault::broker::GithubIssueInput {
+                            repository: repository.clone(),
+                            title: title.clone(),
+                            body: body.clone(),
+                        },
+                        chrono::Utc::now(),
+                    ) {
+                        Ok(result) => {
+                            let mut response = BrowserResponse::success();
+                            response.issue_number = Some(result.number);
+                            response.issue_url = Some(result.url);
+                            response
+                        }
+                        Err(error) => BrowserResponse::error(error.to_string()),
+                    }
+                }
             } else if matches!(&incoming.request, BrowserRequest::Save { .. }) {
                 match browser::saved_entry(self.vault.as_ref().unwrap(), &incoming.request) {
                     Ok(entry) => {
@@ -2406,12 +2715,67 @@ impl App {
         }
     }
 
+    fn appearance_controls(&mut self, ui: &mut egui::Ui) {
+        let mut next = self.appearance;
+        ui.horizontal_wrapped(|ui| {
+            for design in Theme::ALL {
+                let colors = Palette::new(Appearance {
+                    theme: design,
+                    ..next
+                });
+                let response = ui
+                    .add(
+                        egui::Button::new(RichText::new(design.name()).color(colors.foreground))
+                            .fill(colors.surface)
+                            .stroke(egui::Stroke::new(
+                                if next.theme == design {
+                                    3.0_f32
+                                } else {
+                                    1.0_f32
+                                },
+                                colors.brand,
+                            ))
+                            .rounding(design.radius())
+                            .selected(next.theme == design)
+                            .min_size(Vec2::new(142.0, 44.0)),
+                    )
+                    .on_hover_text(design.description());
+                self.track(
+                    &format!("design-{}", design.id()),
+                    design.name(),
+                    "button",
+                    &response,
+                );
+                if response.clicked() {
+                    next.theme = design;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(next.theme.description());
+        ui.horizontal(|ui| {
+            ui.label("Mode");
+            for (label, dark) in [("Dark", true), ("Light", false)] {
+                let response = ui.selectable_label(next.dark == dark, label);
+                self.track(&format!("theme-{label}"), label, "button", &response);
+                if response.clicked() {
+                    next.dark = dark;
+                }
+            }
+        });
+        ui.label(RichText::new(if self.demo { "Demo appearance changes stay in memory." } else { "Saved on this computer, including the lock screen. The extension has its own appearance setting." }).small().color(Palette::get(ui.ctx()).muted));
+        if next != self.appearance {
+            self.change_appearance(ui.ctx(), next);
+        }
+    }
+
     fn settings_screen(&mut self, ui: &mut egui::Ui) {
         let colors = Palette::get(ui.ctx());
         ui.heading("Vault settings");
         ui.label(RichText::new("Protection, backups and data portability").color(colors.muted));
         ui.add_space(24.0);
         egui::ScrollArea::vertical().max_width(760.0).show(ui, |ui| {
+            settings_section(ui, "Appearance", |ui| self.appearance_controls(ui));
             settings_section(ui, "Browser connection", |ui| {
                 let setup = ui.button("Set up browser extension...");
                 self.track("settings-browser-setup", "Set up browser extension", "button", &setup);
@@ -2424,23 +2788,6 @@ impl App {
                 ui.label(RichText::new("Bring existing passwords into this vault using a browser CSV export.").small().color(colors.muted));
                 self.browser_connection_controls(ui);
             });
-            settings_section(ui, "Appearance", |ui| {
-
-            ui.horizontal(|ui| {
-                for (label, dark) in [("Dark", true), ("Light", false)] {
-                    let response = ui.selectable_label(self.dark_mode == dark, label);
-                    self.track(&format!("theme-{label}"), label, "button", &response);
-                    if response.clicked() {
-                        self.change_appearance(ui.ctx(), dark);
-                    }
-                }
-            });
-            ui.label(RichText::new(if self.demo { "Demo appearance changes stay in memory." } else { "Applies to this computer, including the lock screen. Saved automatically." }).small().color(colors.muted));
-            ui.add_space(8.0);
-            ui.label(RichText::new("Raycast · light and dark").small().color(colors.muted));
-
-
-            });
             settings_section(ui, "Security", |ui| {
 ui.add_space(8.0);egui::Grid::new("security-timing").num_columns(2).spacing([24.0, 12.0]).show(ui, |ui| {
                     ui.label("Lock after inactivity");
@@ -2452,6 +2799,228 @@ ui.add_space(8.0);egui::Grid::new("security-timing").num_columns(2).spacing([24.
                 });
                 ui.add_space(12.0);checkbox(ui, &mut self.settings.lock_on_focus_loss,"Lock when the window loses focus");if ui.add(primary(ui, "Save security settings")).clicked(){let mut next=self.vault.as_ref().unwrap().clone();next.settings=self.settings.clone();self.commit(next,"Security settings saved");}
 
+            });
+            settings_section(ui, "Agent credential use", |ui| {
+                ui.label(
+                    RichText::new(
+                        "Agent transport is not connected yet. Enrolment and saved permissions do not let agents use credentials in this build.",
+                    )
+                    .small()
+                    .color(colors.muted),
+                );
+                checkbox(
+                    ui,
+                    &mut self.settings.agent_use_enabled,
+                    "Allow permitted agent operations",
+                );
+                checkbox(
+                    ui,
+                    &mut self.settings.agent_service_enabled,
+                    "Enable local agent service",
+                );
+                ui.label(
+                    RichText::new("Off by default. Locking the vault suspends agent use.")
+                        .small()
+                        .color(colors.muted),
+                );
+                ui.add_space(8.0);
+                form_field(ui, "Agent name", &mut self.agent_client_name, false);
+                if ui.button("Enroll agent and create one-time key").clicked() {
+                    let mut next = self.vault.as_ref().unwrap().clone();
+                    match next.enroll_agent_client(&self.agent_client_name) {
+                        Ok((_, token)) => {
+                            if self.commit(next, "Agent enrolled") {
+                                self.agent_token_once = Some(token);
+                                self.agent_client_name.clear();
+                            }
+                        }
+                        Err(error) => self.error = Some(error.to_string()),
+                    }
+                }
+                let mut dismiss_agent_token = false;
+                let mut copy_agent_token = false;
+                if let Some(token) = &mut self.agent_token_once {
+                    ui.label("Save this key in the agent now. It is shown only once.");
+                    let display = if self.agent_token_revealed {
+                        token.to_string()
+                    } else {
+                        "•".repeat(token.len())
+                    };
+                    ui.monospace(display);
+                    if ui
+                        .button(if self.agent_token_revealed {
+                            "Hide one-time key"
+                        } else {
+                            "Show one-time key"
+                        })
+                        .clicked()
+                    {
+                        self.agent_token_revealed = !self.agent_token_revealed;
+                    }
+                    if self.agent_token_revealed && ui.button("Copy one-time key").clicked() {
+                        copy_agent_token = true;
+                    }
+                    dismiss_agent_token = ui.button("Dismiss one-time key").clicked();
+                }
+                if copy_agent_token {
+                    if let Some(token) = self.agent_token_once.clone() {
+                        self.copy(&token);
+                    }
+                }
+                if dismiss_agent_token {
+                    self.agent_token_once = None;
+                    self.agent_token_revealed = false;
+                }
+                ui.add_space(8.0);
+                let clients = self
+                    .vault
+                    .as_ref()
+                    .map(|vault| vault.agent_clients.clone())
+                    .unwrap_or_default();
+                let credentials = self
+                    .vault
+                    .as_ref()
+                    .map(|vault| {
+                        vault
+                            .entries
+                            .iter()
+                            .filter(|entry| {
+                                entry.is_api_key() && entry.deleted_at.is_none()
+                            })
+                            .map(|entry| (entry.id.clone(), entry.service.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if clients.iter().any(|client| !client.revoked) && !credentials.is_empty() {
+                    form_field(ui, "Allowed HTTPS origin", &mut self.agent_grant_destination, false);
+                    form_field(ui, "Allowed repository (owner/name)", &mut self.agent_grant_repository, false);
+                    form_field(ui, "Allowed action", &mut self.agent_grant_action, false);
+                    form_field(ui, "Maximum uses (optional)", &mut self.agent_grant_use_limit, false);
+                    egui::ComboBox::from_label("Agent")
+                        .selected_text(
+                            clients
+                                .iter()
+                                .find(|client| client.id == self.agent_grant_client_id && !client.revoked)
+                                .or_else(|| clients.iter().find(|client| !client.revoked))
+                                .map(|client| client.name.as_str())
+                                .unwrap_or("Select agent"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for client in clients.iter().filter(|client| !client.revoked) {
+                                ui.selectable_value(
+                                    &mut self.agent_grant_client_id,
+                                    client.id.clone(),
+                                    &client.name,
+                                );
+                            }
+                        });
+                    egui::ComboBox::from_label("API key")
+                        .selected_text(
+                            credentials
+                                .iter()
+                                .find(|(id, _)| id == &self.agent_grant_credential_id)
+                                .or_else(|| credentials.first())
+                                .map(|(_, name)| name.as_str())
+                                .unwrap_or("Select API key"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &credentials {
+                                ui.selectable_value(
+                                    &mut self.agent_grant_credential_id,
+                                    id.clone(),
+                                    name,
+                                );
+                            }
+                        });
+                    if ui.button("Save permission for 24 hours").clicked() {
+                        let selected_client = clients
+                            .iter()
+                            .find(|client| {
+                                client.id == self.agent_grant_client_id && !client.revoked
+                            })
+                            .or_else(|| clients.iter().find(|client| !client.revoked));
+                        if let Some(client) = selected_client {
+                            let selected_credential = credentials
+                                .iter()
+                                .find(|(id, _)| id == &self.agent_grant_credential_id)
+                                .or_else(|| credentials.first());
+                            let mut next = self.vault.as_ref().unwrap().clone();
+                            let max_uses = parse_agent_use_limit(&self.agent_grant_use_limit);
+                            let result = max_uses.and_then(|max_uses| selected_credential
+                                .ok_or(rusty_vault::broker::BrokerError::CredentialNotFound)
+                                .and_then(|(credential_id, _)| {
+                                    let selected_client =
+                                        next.select_agent_client_for_owner(&client.id)?;
+                                    next.create_agent_grant(rusty_vault::broker::AgentGrantRequest {
+                                        client: selected_client,
+                                        credential_id: credential_id.to_owned(),
+                                        destination: self.agent_grant_destination.clone(),
+                                        repository: self.agent_grant_repository.clone(),
+                                        actions: vec![self.agent_grant_action.trim().to_owned()],
+                                        expires_at: Some(chrono::Utc::now() + chrono::Duration::hours(24)),
+                                        max_uses,
+                                    })
+                                }));
+                            match result {
+                                Ok(_) => {
+                                    self.commit(next, "Agent permission saved for 24 hours");
+                                }
+                                Err(error) => self.error = Some(error.to_string()),
+                            }
+                        }
+                    }
+                }
+                for client in clients.iter().filter(|client| !client.revoked) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{} · enrolled", client.name));
+                        if ui.button("Revoke agent").clicked() {
+                            let mut next = self.vault.as_ref().unwrap().clone();
+                            next.revoke_agent_client(&client.id);
+                            self.commit(next, "Agent revoked and its permissions removed");
+                        }
+                    });
+                }
+                let grants = self
+                    .vault
+                    .as_ref()
+                    .map(|vault| vault.agent_grants.clone())
+                    .unwrap_or_default();
+                if grants.is_empty() {
+                    ui.label("No agent permissions have been saved.");
+                }
+                for grant in grants.iter().filter(|grant| !grant.revoked) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "{} · {} · {} · {}",
+                            clients
+                                .iter()
+                                .find(|client| client.id == grant.client_id)
+                                .map(|client| client.name.as_str())
+                                .unwrap_or("Unknown agent"),
+                            grant.destination,
+                            grant.repository,
+                            grant.actions.join(", ")
+                        ));
+                        if ui.button("Revoke").clicked() {
+                            let mut next = self.vault.as_ref().unwrap().clone();
+                            next.revoke_agent_grant(&grant.id);
+                            self.commit(next, "Agent permission revoked");
+                        }
+                    });
+                }
+                if ui.button("Save agent access setting").clicked() {
+                    let mut next = self.vault.as_ref().unwrap().clone();
+                    next.settings.agent_use_enabled = self.settings.agent_use_enabled;
+                    next.settings.agent_service_enabled = self.settings.agent_service_enabled;
+                    self.commit(next, "Agent access setting saved");
+                }
+                if grants.is_empty() {
+                    ui.label(
+                        RichText::new("Credential grants and connected agent services are not set up yet.")
+                            .small()
+                            .color(colors.muted),
+                    );
+                }
             });
             settings_section(ui, "Backups and import", |ui| {
 ui.label(RichText::new("The previous encrypted file is kept as vault.enc.bak after every save.").color(colors.muted));ui.horizontal_wrapped(|ui|{if ui.add_enabled(!self.demo,egui::Button::new("Encrypted backup…")).clicked(){if let Some(path)=rfd::FileDialog::new().add_filter("Encrypted vault",&["enc"]).set_file_name("rustyvault-backup.enc").save_file(){if let Err(e)=self.check_export_path(&path).and_then(|_|self.check_export_path(&path.with_extension("enc.bak"))){self.error=Some(e.to_string());}else if let Some(key)=&self.key{match self.vault.as_ref().unwrap().save_to_file(&path,key){Ok(())=>self.notice="Encrypted backup saved".into(),Err(e)=>self.error=Some(e.to_string())}}else{self.error=Some("Backups are unavailable in demo mode".into());}}}
@@ -2482,7 +3051,7 @@ form_field(ui,"Current master password",&mut self.master,true);form_field(ui,"Ne
             let mut confirm = false;
             let mut cancel =
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-            let (title,body,button)=match &action{Confirm::BrowserSave(_)=>("Save browser login?","Check the website and account below before saving. An existing login for this website and username will be updated, keeping its history.","Save login"),Confirm::Trash(_)=>("Move entry to trash?","You can restore this entry from Trash.","Move to trash"),Confirm::Purge(_)=>("Delete this entry forever?","The entry and its history will be removed. This cannot be undone.","Delete forever"),Confirm::Export=>("Export unencrypted passwords?","This file contains passwords in plain text. Anyone can read it. Values are preserved exactly and may be spreadsheet formulas. Open as text, not in a spreadsheet. Attachments, custom fields and history are excluded.","Export file"),Confirm::Discard=>("Discard your changes?","Unsaved entry changes will be lost.","Discard changes"),Confirm::RestoreHistory(..)=>("Restore this version?","Current credential values will be saved in history before restoring.","Restore version")};
+            let (title,body,button)=match &action{Confirm::BrowserSave(_)=>("Save browser login?","Check the website and account below before saving. An existing login for this website and username will be updated, keeping its history.","Save login"),Confirm::Trash(_)=>("Move entry to trash?","You can restore this entry from Trash.","Move to trash"),Confirm::Purge(_)=>("Delete this entry forever?","The entry and its history will be removed. This cannot be undone.","Delete forever"),Confirm::Export=>("Export unencrypted credentials?","This file contains passwords, API keys and notes in plain text. Anyone can read it. Values are preserved exactly and may be spreadsheet formulas. Open as text, not in a spreadsheet. Attachments, custom fields and history are excluded.","Export file"),Confirm::Discard=>("Discard your changes?","Unsaved entry changes will be lost.","Discard changes"),Confirm::RestoreHistory(..)=>("Restore this version?","Current credential values will be saved in history before restoring.","Restore version")};
             egui::Window::new(title)
                 .order(egui::Order::Foreground)
                 .collapsible(false)
@@ -2543,7 +3112,7 @@ form_field(ui,"Current master password",&mut self.master,true);form_field(ui,"Ne
                             ) {
                                 Ok(()) => {
                                     self.notice =
-                                        "Plaintext CSV exported — store it securely".into()
+                                        "Plaintext CSV exported. Store it securely.".into()
                                 }
                                 Err(e) => self.error = Some(e.to_string()),
                             }
@@ -2578,8 +3147,18 @@ form_field(ui,"Current master password",&mut self.master,true);form_field(ui,"Ne
                                 restored.notes = old.notes.clone();
                                 restored.totp_secret = old.totp_secret.clone();
                                 restored.fields = old.fields.clone();
-                                next.update_entry(restored);
-                                self.commit(next, "Version restored");
+                                if let Some(kind) = &old.kind {
+                                    restored.kind = kind.clone();
+                                    restored.api_key = old.api_key.clone();
+                                    restored.expires_at = old.expires_at;
+                                }
+                                match restored.validate() {
+                                    Ok(()) => {
+                                        next.update_entry(restored);
+                                        self.commit(next, "Version restored");
+                                    }
+                                    Err(error) => self.error = Some(error.to_string()),
+                                }
                             }
                         }
                     }
@@ -2725,7 +3304,7 @@ impl eframe::App for App {
                         .color(colors.muted),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.dark_mode {
+                        let label = if self.appearance.dark {
                             "Light mode"
                         } else {
                             "Dark mode"
@@ -2738,7 +3317,13 @@ impl eframe::App for App {
                         );
                         self.track("theme-toggle", label, "button", &response);
                         if response.clicked() {
-                            self.change_appearance(ctx, !self.dark_mode);
+                            self.change_appearance(
+                                ctx,
+                                Appearance {
+                                    dark: !self.appearance.dark,
+                                    ..self.appearance
+                                },
+                            );
                         }
                         ui.label(RichText::new(&self.notice).small().color(colors.muted));
                     });
@@ -2749,11 +3334,45 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| self.locked(ui));
             });
         } else {
+            if colors.theme == Theme::TypeFoundry {
+                egui::TopBottomPanel::top("foundry-masthead")
+                    .frame(
+                        egui::Frame::none()
+                            .fill(colors.background)
+                            .inner_margin(egui::Margin::symmetric(20.0, 6.0)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("RAZKEEP").font(display(46.0)).strong());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("YOUR PRIVATE INDEX")
+                                            .small()
+                                            .strong()
+                                            .color(colors.brand),
+                                    );
+                                },
+                            );
+                        });
+                        let (rule, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 5.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().rect_filled(rule, 0.0, colors.foreground);
+                    });
+            }
             self.sidebar(ctx);
             if self.vault.is_some() {
                 let list = matches!(
                     self.view,
-                    View::All | View::Favorites | View::Group(_) | View::Tag(_) | View::Trash
+                    View::All
+                        | View::ApiKeys
+                        | View::Favorites
+                        | View::Group(_)
+                        | View::Tag(_)
+                        | View::Trash
                 );
                 if list {
                     self.entries(ctx);
@@ -2767,6 +3386,7 @@ impl eframe::App for App {
                         },
                     ))
                     .show(ctx, |ui| {
+                        colors.canvas(ui);
                         if self.confirmation.is_some()
                             || self.pending_import.is_some()
                             || self.browser_import_open
@@ -2825,7 +3445,7 @@ impl eframe::App for App {
                         } else {
                             self.view.title()
                         };
-                        let state = serde_json::json!({"name":name,"viewport":{"width":rect.width(),"height":rect.height(),"devicePixelRatio":ctx.pixels_per_point()},"elements":self.bounds});
+                        let state = serde_json::json!({"name":name,"appearance":self.appearance,"viewport":{"width":rect.width(),"height":rect.height(),"devicePixelRatio":ctx.pixels_per_point()},"elements":self.bounds});
                         if let Err(e) = std::fs::write(
                             directory.join("bounds.json"),
                             serde_json::to_vec_pretty(&state).unwrap(),
@@ -2859,16 +3479,12 @@ impl Drop for App {
 }
 fn settings_section(ui: &mut egui::Ui, title: &str, contents: impl FnOnce(&mut egui::Ui)) {
     let colors = Palette::get(ui.ctx());
-    egui::Frame::none()
-        .fill(colors.surface)
-        .rounding(12.0)
-        .inner_margin(16.0)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).size(18.0));
-            ui.add_space(8.0);
-            contents(ui);
-        });
+    colors.frame().inner_margin(16.0).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(RichText::new(title).size(18.0));
+        ui.add_space(8.0);
+        contents(ui);
+    });
     ui.add_space(16.0);
 }
 
@@ -2938,10 +3554,38 @@ fn read_small_file(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+
+fn parse_agent_use_limit(input: &str) -> Result<Option<u64>, rusty_vault::broker::BrokerError> {
+    if input.trim().is_empty() {
+        return Ok(None);
+    }
+    input
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .map(Some)
+        .ok_or(rusty_vault::broker::BrokerError::InvalidGrant)
+}
+
 #[cfg(test)]
 mod app_tests {
     use super::*;
     use eframe::egui::Color32;
+
+    #[test]
+    fn agent_use_limit_accepts_blank_or_positive_integer_only() {
+        assert_eq!(parse_agent_use_limit(" "), Ok(None));
+        assert_eq!(parse_agent_use_limit("12"), Ok(Some(12)));
+        assert_eq!(
+            parse_agent_use_limit("0"),
+            Err(rusty_vault::broker::BrokerError::InvalidGrant)
+        );
+        assert_eq!(
+            parse_agent_use_limit("many"),
+            Err(rusty_vault::broker::BrokerError::InvalidGrant)
+        );
+    }
 
     #[test]
     fn startup_prompts_for_creation_only_when_the_selected_vault_is_missing() {
@@ -2984,7 +3628,7 @@ mod app_tests {
             );
         }
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         render(&mut app, &ctx, vec![]);
@@ -3023,14 +3667,28 @@ mod app_tests {
     }
 
     #[test]
-    fn raycast_appearance_switching_preserves_vault_and_survives_lock() {
+    fn theme_switching_preserves_vault_and_drafts_and_survives_lock() {
         let mut app = App::new(true, None);
         let original = serde_json::to_string(&app.vault.as_ref().unwrap().entries).unwrap();
         let ctx = egui::Context::default();
-        for dark in [false, true] {
-            app.change_appearance(&ctx, dark);
+        app.add_password();
+        app.editing.as_mut().unwrap().service = "Unsaved draft".into();
+        for (design, dark) in Theme::ALL
+            .into_iter()
+            .flat_map(|design| [false, true].map(|dark| (design, dark)))
+        {
+            let appearance = Appearance {
+                theme: design,
+                dark,
+            };
+            app.change_appearance(&ctx, appearance);
             assert_eq!(ctx.style().visuals.dark_mode, dark);
-            assert_eq!(Palette::get(&ctx).background, Palette::new(dark).background);
+            assert_eq!(
+                Palette::get(&ctx).background,
+                Palette::new(appearance).background
+            );
+            assert_eq!(app.editing.as_ref().unwrap().service, "Unsaved draft");
+            assert_eq!(app.appearance, appearance);
         }
         assert_eq!(
             serde_json::to_string(&app.vault.as_ref().unwrap().entries).unwrap(),
@@ -3038,7 +3696,7 @@ mod app_tests {
         );
         app.lock(&ctx);
         assert!(ctx.style().visuals.dark_mode);
-        assert_eq!(Palette::get(&ctx).background, Color32::from_rgb(7, 8, 10));
+        assert_eq!(Palette::get(&ctx).theme, Theme::TypeFoundry);
     }
 
     #[test]
@@ -3059,9 +3717,16 @@ mod app_tests {
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         }
         let ctx = egui::Context::default();
-        for dark in [true, false, true] {
-            apply_palette(&ctx, dark);
-            let colors = Palette::new(dark);
+        for (design, dark) in Theme::ALL
+            .into_iter()
+            .flat_map(|design| [true, false].map(|dark| (design, dark)))
+        {
+            let appearance = Appearance {
+                theme: design,
+                dark,
+            };
+            apply_palette(&ctx, appearance);
+            let colors = Palette::new(appearance);
             assert_eq!(ctx.style().visuals.dark_mode, dark);
             assert_eq!(ctx.style().visuals.panel_fill, colors.background);
             for background in [colors.background, colors.surface] {
@@ -3086,23 +3751,39 @@ mod app_tests {
     }
 
     #[test]
-    fn appearance_preference_contains_only_the_theme() {
+    fn appearance_preference_contains_only_design_and_mode() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config/appearance.txt");
-        for (dark, expected) in [(true, "dark"), (false, "light")] {
-            save_appearance(&path, dark).unwrap();
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        for (design, dark) in Theme::ALL
+            .into_iter()
+            .flat_map(|design| [true, false].map(|dark| (design, dark)))
+        {
+            let appearance = Appearance {
+                theme: design,
+                dark,
+            };
+            save_appearance(&path, appearance).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(Appearance::parse(&text), appearance);
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(value.as_object().unwrap().len(), 2);
         }
-        assert!(save_appearance(directory.path(), true).is_err());
+        assert!(save_appearance(directory.path(), Appearance::default()).is_err());
         let mut app = App::new(true, None);
         let ctx = egui::Context::default();
-        app.change_appearance(&ctx, false);
+        app.change_appearance(
+            &ctx,
+            Appearance {
+                dark: false,
+                ..Appearance::default()
+            },
+        );
         app.lock(&ctx);
-        assert!(!app.dark_mode);
+        assert!(!app.appearance.dark);
         assert!(!ctx.style().visuals.dark_mode);
         app.demo = false;
         app.path = appearance_path();
-        app.change_appearance(&ctx, true);
+        app.change_appearance(&ctx, Appearance::default());
         assert!(app
             .error
             .as_deref()
@@ -3205,9 +3886,14 @@ mod app_tests {
         assert_eq!(std::fs::read(path).unwrap(), b"personal vault sentinel");
     }
 
-    fn fragment_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>, screen: &str) {
+    fn fragment_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        screen: &str,
+    ) -> String {
         app.bounds.clear();
-        let _ = ctx.run(
+        let output = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -3219,16 +3905,30 @@ mod app_tests {
             |ctx| {
                 if screen == "dialogs" {
                     app.dialogs(ctx);
+                } else if screen == "sidebar" {
+                    app.sidebar(ctx);
                 } else {
                     egui::CentralPanel::default().show(ctx, |ui| match screen {
                         "actions" => app.password_actions(ui),
                         "editor" => app.editor(ui),
+                        "detail" => app.detail(ui),
+                        "health" => app.health(ui),
                         "settings" => app.settings_screen(ui),
+                        "appearance" => app.appearance_controls(ui),
                         _ => unreachable!(),
                     });
                 }
             },
         );
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn click_fragment(app: &mut App, ctx: &egui::Context, screen: &str, id: &str) {
@@ -3267,9 +3967,37 @@ mod app_tests {
     }
 
     #[test]
+    fn appearance_controls_apply_every_design_and_mode() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        for design in Theme::ALL {
+            click_fragment(
+                &mut app,
+                &ctx,
+                "appearance",
+                &format!("design-{}", design.id()),
+            );
+            assert_eq!(app.appearance.theme, design);
+            for (id, dark) in [("theme-Light", false), ("theme-Dark", true)] {
+                click_fragment(&mut app, &ctx, "appearance", id);
+                assert_eq!(
+                    app.appearance,
+                    Appearance {
+                        theme: design,
+                        dark
+                    }
+                );
+                assert_eq!(ctx.style().visuals.dark_mode, dark);
+            }
+        }
+    }
+
+    #[test]
     fn add_password_action_preserves_group_and_existing_draft() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         app.view = View::Group("Work".into());
@@ -3280,6 +4008,242 @@ mod app_tests {
         app.editing.as_mut().unwrap().service = "Unsaved draft".into();
         click_fragment(&mut app, &ctx, "actions", "add-password");
         assert_eq!(app.editing.as_ref().unwrap().service, "Unsaved draft");
+    }
+
+    #[test]
+    fn api_key_actions_save_metadata_and_recover_from_validation_errors() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        app.view = View::Group("Work".into());
+        click_fragment(&mut app, &ctx, "actions", "add-entry-types");
+        click_fragment(&mut app, &ctx, "actions", "add-api-key");
+        let entry = app.editing.as_mut().unwrap();
+        assert!(entry.is_api_key());
+        assert_eq!(entry.category, "Work");
+        entry.service = "api.example.test".into();
+        let count = app.vault.as_ref().unwrap().entries.len();
+        click_fragment(&mut app, &ctx, "editor", "save-entry");
+        assert!(app.error.as_ref().unwrap().contains("Enter an API key"));
+        assert_eq!(app.vault.as_ref().unwrap().entries.len(), count);
+        let entry = app.editing.as_mut().unwrap();
+        assert_eq!(entry.service, "api.example.test");
+        entry.password = "SYNTHETIC-SAVED-API-KEY".into();
+        entry.api_key.api_origin = "https://api.example.test/v1".into();
+        click_fragment(&mut app, &ctx, "editor", "save-entry");
+        assert!(app.error.as_ref().unwrap().contains("API origin"));
+        assert_eq!(
+            app.editing.as_ref().unwrap().password,
+            "SYNTHETIC-SAVED-API-KEY"
+        );
+        let entry = app.editing.as_mut().unwrap();
+        entry.api_key.api_origin = "https://api.example.test".into();
+        entry.api_key.provider = "Example".into();
+        entry.api_key.account = "Work project".into();
+        entry.api_key.source_url = "https://example.test/keys".into();
+        app.expiry_input = "2027-06-30".into();
+        click_fragment(&mut app, &ctx, "editor", "save-entry");
+        assert!(app.editing.is_none() && !app.reveal);
+        let saved = app.selected_entry().unwrap();
+        assert!(saved.is_api_key() && saved.url.is_empty());
+        assert_eq!(saved.api_key.account, "Work project");
+        assert_eq!(saved.api_key.api_origin, "https://api.example.test");
+        assert!(saved.expires_at.is_some());
+        assert_eq!(app.notice, "API key saved");
+        let text = fragment_frame(&mut app, &ctx, vec![], "detail");
+        assert!(text.contains("API key") && text.contains("Work project"));
+        assert!(!text.contains("SYNTHETIC-SAVED-API-KEY"));
+        assert!(!text.contains("Strong password"));
+        assert!(app
+            .bounds
+            .iter()
+            .any(|value| value["id"] == "field-API key"));
+        assert!(app
+            .bounds
+            .iter()
+            .any(|value| value["id"] == "copy-entry" && value["label"] == "Copy API key"));
+    }
+
+    #[test]
+    fn api_key_detail_keeps_metadata_copy_buttons_within_panel() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        app.selected = Some(
+            app.vault
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .find(|entry| entry.is_api_key())
+                .unwrap()
+                .id
+                .clone(),
+        );
+        for _ in 0..3 {
+            fragment_frame(&mut app, &ctx, vec![], "detail");
+        }
+        for label in [
+            "Provider",
+            "Account or project",
+            "API origin",
+            "Source page",
+            "Dashboard",
+        ] {
+            let id = format!("copy-{label}");
+            let button = app
+                .bounds
+                .iter()
+                .find(|element| element["id"] == id)
+                .unwrap_or_else(|| panic!("Missing visible {id}"));
+            let rect = &button["rect"];
+            assert!(
+                rect["x"].as_f64().unwrap() + rect["width"].as_f64().unwrap() <= 872.0,
+                "Copy control outside detail panel: {button}"
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_keeps_navigation_above_footer_at_minimum_height() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        for _ in 0..3 {
+            fragment_frame(&mut app, &ctx, vec![], "sidebar");
+        }
+        let footer_top = app
+            .bounds
+            .iter()
+            .find(|element| element["id"] == "nav-footer")
+            .unwrap()["rect"]["y"]
+            .as_f64()
+            .unwrap();
+        for label in ["All entries", "API keys"] {
+            assert!(app
+                .bounds
+                .iter()
+                .any(|element| element["id"] == format!("nav-{label}")));
+        }
+        for element in &app.bounds {
+            if [
+                "nav-All entries",
+                "nav-API keys",
+                "nav-Favorites",
+                "nav-Trash",
+                "nav-Personal",
+            ]
+            .contains(&element["id"].as_str().unwrap())
+            {
+                let rect = &element["rect"];
+                assert!(
+                    rect["y"].as_f64().unwrap() + rect["height"].as_f64().unwrap() < footer_top,
+                    "Navigation crosses footer: {element}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn api_key_editor_masks_secrets_and_resets_reveal_after_kind_changes() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        app.add_entry("API key");
+        app.editing.as_mut().unwrap().password = "SYNTHETIC-HIDDEN-KEY".into();
+        let text = fragment_frame(&mut app, &ctx, vec![], "editor");
+        assert!(!text.contains("SYNTHETIC-HIDDEN-KEY"));
+        assert!(!text.contains("Generate password"));
+        click_fragment(&mut app, &ctx, "editor", "show-secret");
+        assert!(app.reveal);
+        click_fragment(&mut app, &ctx, "editor", "entry-kind");
+        click_fragment(&mut app, &ctx, "editor", "entry-kind-login");
+        assert!(app.editing.as_ref().unwrap().is_login() && !app.reveal);
+        let text = fragment_frame(&mut app, &ctx, vec![], "editor");
+        assert!(text.contains("Generate password"));
+        click_fragment(&mut app, &ctx, "editor", "show-secret");
+        assert!(app.reveal);
+        click_fragment(&mut app, &ctx, "editor", "entry-kind");
+        click_fragment(&mut app, &ctx, "editor", "entry-kind-api");
+        assert!(app.editing.as_ref().unwrap().is_api_key() && !app.reveal);
+        let text = fragment_frame(&mut app, &ctx, vec![], "editor");
+        assert!(!text.contains("SYNTHETIC-HIDDEN-KEY") && !text.contains("Generate password"));
+    }
+
+    #[test]
+    fn api_keys_are_excluded_from_password_reuse_and_expiry_health() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        let login = VaultEntry::new("Login", "user", "", "1234");
+        let mut api = VaultEntry::new("Expired API", "", "", "1234");
+        api.kind = "API key".into();
+        api.expires_at = Some(chrono::Utc::now() - chrono::Duration::days(1));
+        app.vault.as_mut().unwrap().entries = vec![login, api];
+        app.analyze();
+        let text = fragment_frame(&mut app, &ctx, vec![], "health");
+        assert!(text.contains("1 weak"));
+        assert!(text.contains("0 reused") && text.contains("0 expired"));
+        assert!(!text.contains("Expired API"));
+    }
+
+    #[test]
+    fn history_restore_keeps_recorded_api_type_metadata_and_expiry() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        let original = app
+            .vault
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .find(|entry| entry.is_api_key())
+            .unwrap()
+            .clone();
+        let mut original = original;
+        original.expires_at = Some(original.created_at);
+        app.vault.as_mut().unwrap().entries = vec![original.clone()];
+        let mut updated = original.clone();
+        updated.kind = "Login".into();
+        updated.api_key = Default::default();
+        updated.expires_at = None;
+        app.vault.as_mut().unwrap().update_entry(updated);
+        app.confirmation = Some(Confirm::RestoreHistory(original.id.clone(), 0));
+        click_fragment(&mut app, &ctx, "dialogs", "dialog-confirm");
+        let restored = &app.vault.as_ref().unwrap().entries[0];
+        assert!(restored.is_api_key());
+        assert_eq!(restored.api_key, original.api_key);
+        assert_eq!(restored.expires_at, original.expires_at);
+        assert_eq!(
+            restored.history.last().unwrap().kind.as_deref(),
+            Some("Login")
+        );
+    }
+
+    #[test]
+    fn legacy_history_restore_preserves_secure_note_type() {
+        let ctx = egui::Context::default();
+        theme(&ctx, Appearance::default());
+        let mut app = App::new(true, None);
+        app.capture = Some("unused-demo-capture".into());
+        let mut note = VaultEntry::new("Legacy note", "", "", "");
+        note.kind = "Secure note".into();
+        note.notes = "Previous note".into();
+        app.vault.as_mut().unwrap().entries = vec![note.clone()];
+        note.notes = "Current note".into();
+        app.vault.as_mut().unwrap().update_entry(note.clone());
+        app.vault.as_mut().unwrap().entries[0].history[0].kind = None;
+        app.confirmation = Some(Confirm::RestoreHistory(note.id.clone(), 0));
+        click_fragment(&mut app, &ctx, "dialogs", "dialog-confirm");
+        let restored = &app.vault.as_ref().unwrap().entries[0];
+        assert_eq!(restored.kind, "Secure note");
+        assert_eq!(restored.notes, "Previous note");
     }
 
     #[test]
@@ -3297,7 +4261,7 @@ mod app_tests {
             assert_eq!(inferred_website(input).as_deref(), expected);
         }
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         app.add_password();
@@ -3315,7 +4279,7 @@ mod app_tests {
     #[test]
     fn short_editor_preserves_email_and_optional_metadata() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         let mut entry = app.selected_entry().unwrap();
@@ -3351,7 +4315,7 @@ mod app_tests {
     #[test]
     fn short_editor_keeps_invalid_draft_and_saves_secure_notes() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         app.add_password();
@@ -3379,7 +4343,7 @@ mod app_tests {
     #[test]
     fn browser_setup_is_direct_and_import_remains_separate() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         click_fragment(&mut app, &ctx, "settings", "settings-browser-setup");
@@ -3411,7 +4375,7 @@ mod app_tests {
     #[test]
     fn named_accounts_explain_autofill_and_accept_websites_or_local_accounts() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         app.add_password();
@@ -3447,7 +4411,7 @@ mod app_tests {
     #[test]
     fn import_review_skips_exact_duplicates_and_preserves_changed_passwords() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         let original = app.selected_entry().unwrap();
@@ -3489,7 +4453,7 @@ mod app_tests {
     fn automatic_brave_export_stages_review_and_recovers_from_failed_save() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, Some(dir.path().join("vault.enc")));
         app.capture = Some("unused-demo-capture".into());
         app.browser_import_open = true;
@@ -3527,7 +4491,7 @@ mod app_tests {
     fn automatic_brave_import_times_out_and_cancels_on_close_or_lock() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         for action in ["timeout", "close", "lock"] {
@@ -3558,7 +4522,7 @@ mod app_tests {
     #[test]
     fn browser_import_demo_reviews_before_commit() {
         let ctx = egui::Context::default();
-        theme(&ctx, true);
+        theme(&ctx, Appearance::default());
         let mut app = App::new(true, None);
         app.capture = Some("unused-demo-capture".into());
         let before = app.vault.as_ref().unwrap().entries.len();

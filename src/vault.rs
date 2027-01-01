@@ -1,3 +1,8 @@
+use crate::broker::{
+    authenticate_client, enroll_client, normalized_origin, AgentClient, AgentGrant,
+    AgentGrantRequest, AuthenticatedClient, BrokerError, GithubIssueInput, GithubIssueResult,
+    PreparedGithubIssue, GITHUB_API_ORIGIN, GITHUB_ISSUE_CREATE_ACTION,
+};
 use crate::crypto::{self, CryptoError, DerivedKey, EncryptedEnvelope, SALT_LEN};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,13 +13,27 @@ use std::io::Write;
 use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
+const VAULT_VERSION: u32 = 4;
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Attachment {
     pub name: String,
     pub bytes: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ApiKeyDetails {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub api_origin: String,
+    #[serde(default)]
+    pub source_url: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct EntryRevision {
     pub saved_at: DateTime<Utc>,
     pub service: String,
@@ -28,6 +47,21 @@ pub struct EntryRevision {
     pub totp_secret: String,
     #[serde(default)]
     pub fields: Vec<(String, String)>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub api_key: ApiKeyDetails,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl std::fmt::Debug for EntryRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntryRevision")
+            .field("saved_at", &self.saved_at)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for EntryRevision {
@@ -43,7 +77,7 @@ impl Drop for EntryRevision {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct VaultEntry {
     pub id: String,
     pub service: String,
@@ -61,6 +95,8 @@ pub struct VaultEntry {
     pub tags: Vec<String>,
     #[serde(default)]
     pub kind: String,
+    #[serde(default)]
+    pub api_key: ApiKeyDetails,
     // Keep legacy OTP data when loading and saving existing vaults.
     #[serde(default)]
     pub totp_secret: String,
@@ -74,6 +110,15 @@ pub struct VaultEntry {
     pub fields: Vec<(String, String)>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+}
+
+impl std::fmt::Debug for VaultEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultEntry")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 impl VaultEntry {
@@ -99,6 +144,7 @@ impl VaultEntry {
             favorite: false,
             tags: Vec::new(),
             kind: "Login".into(),
+            api_key: ApiKeyDetails::default(),
             totp_secret: String::new(),
             expires_at: None,
             deleted_at: None,
@@ -110,6 +156,14 @@ impl VaultEntry {
 }
 
 impl VaultEntry {
+    pub fn is_login(&self) -> bool {
+        self.kind.is_empty() || self.kind == "Login"
+    }
+
+    pub fn is_api_key(&self) -> bool {
+        self.kind == "API key"
+    }
+
     pub fn username_or_email(&self) -> &str {
         if self.username.is_empty() {
             &self.email
@@ -119,7 +173,8 @@ impl VaultEntry {
     }
 
     pub fn is_weak(&self) -> bool {
-        !self.password.is_empty()
+        self.is_login()
+            && !self.password.is_empty()
             && u8::from(zxcvbn::zxcvbn(&self.password, &[&self.service, &self.username]).score())
                 < 3
     }
@@ -132,10 +187,46 @@ impl VaultEntry {
         if self.service.trim().is_empty() {
             return Err(VaultError::InvalidData("Enter a title".into()));
         }
-        if self.kind != "Secure note" && self.password.is_empty() {
+        if !self.is_login() && !self.is_api_key() && self.kind != "Secure note" {
             return Err(VaultError::InvalidData(
-                "Enter a password or choose Secure note".into(),
+                "Choose Password, API key or Secure note".into(),
             ));
+        }
+        if (self.is_login() || self.is_api_key()) && self.password.is_empty() {
+            return Err(VaultError::InvalidData(if self.is_api_key() {
+                "Enter an API key".into()
+            } else {
+                "Enter a password or choose Secure note".into()
+            }));
+        }
+        if self.is_api_key() {
+            if !self.api_key.api_origin.is_empty()
+                && !url::Url::parse(&self.api_key.api_origin).is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.origin().ascii_serialization() == self.api_key.api_origin
+                })
+            {
+                return Err(VaultError::InvalidData(
+                    "API origin must be an HTTPS origin such as https://api.example.com, without a path, query or embedded credentials".into(),
+                ));
+            }
+            for value in [&self.url, &self.api_key.source_url] {
+                if !value.is_empty()
+                    && !url::Url::parse(value).is_ok_and(|url| {
+                        matches!(url.scheme(), "https" | "http")
+                            && url.host_str().is_some()
+                            && url.username().is_empty()
+                            && url.password().is_none()
+                    })
+                {
+                    return Err(VaultError::InvalidData(
+                        "Dashboard and source pages must be HTTP or HTTPS URLs without embedded credentials".into(),
+                    ));
+                }
+            }
         }
         if self
             .attachments
@@ -220,6 +311,10 @@ pub struct VaultSettings {
     pub lock_on_focus_loss: bool,
     #[serde(default)]
     pub browser_enabled: bool,
+    #[serde(default)]
+    pub agent_service_enabled: bool,
+    #[serde(default)]
+    pub agent_use_enabled: bool,
 }
 
 impl Default for VaultSettings {
@@ -229,6 +324,8 @@ impl Default for VaultSettings {
             clipboard_seconds: 30,
             lock_on_focus_loss: false,
             browser_enabled: false,
+            agent_service_enabled: false,
+            agent_use_enabled: false,
         }
     }
 }
@@ -241,6 +338,10 @@ pub struct VaultData {
     pub groups: Vec<String>,
     #[serde(default)]
     pub settings: VaultSettings,
+    #[serde(default)]
+    pub agent_grants: Vec<AgentGrant>,
+    #[serde(default)]
+    pub agent_clients: Vec<AgentClient>,
 }
 
 #[derive(Clone)]
@@ -249,6 +350,8 @@ pub struct Vault {
     pub entries: Vec<VaultEntry>,
     pub groups: Vec<String>,
     pub settings: VaultSettings,
+    pub agent_grants: Vec<AgentGrant>,
+    pub agent_clients: Vec<AgentClient>,
 }
 
 #[derive(Debug)]
@@ -308,12 +411,258 @@ impl Vault {
             entries: Vec::new(),
             groups: vec!["Personal".into(), "Work".into()],
             settings: VaultSettings::default(),
+            agent_grants: Vec::new(),
+            agent_clients: Vec::new(),
         }
     }
 
     /// Add a new entry to the vault
     pub fn add_entry(&mut self, entry: VaultEntry) {
         self.entries.push(entry);
+    }
+
+    pub fn create_agent_grant(
+        &mut self,
+        request: AgentGrantRequest,
+    ) -> Result<AgentGrant, BrokerError> {
+        let destination = normalized_origin(&request.destination)?;
+        let repository = request.repository.trim();
+        let actions = request.actions;
+        if !self
+            .agent_clients
+            .iter()
+            .any(|registered| registered.id == request.client.id && !registered.revoked)
+            || !self.entries.iter().any(|entry| {
+                entry.id == request.credential_id
+                    && entry.is_api_key()
+                    && entry.deleted_at.is_none()
+            })
+            || repository.is_empty()
+            || repository.len() > 256
+            || repository.split('/').count() != 2
+            || repository.split('/').any(|part| {
+                part.is_empty()
+                    || part == "."
+                    || part == ".."
+                    || !part.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+            })
+            || actions.is_empty()
+            || actions.len() > 32
+            || actions.iter().any(|action| {
+                action.is_empty()
+                    || action.len() > 128
+                    || !action.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+            })
+            || actions
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != actions.len()
+            || request
+                .expires_at
+                .is_some_and(|expiry| expiry <= Utc::now())
+            || request.max_uses == Some(0)
+        {
+            return Err(BrokerError::InvalidGrant);
+        }
+        let grant = AgentGrant {
+            id: format!("{:x}", rand::random::<u128>()),
+            client_id: request.client.id,
+            credential_id: request.credential_id,
+            destination,
+            repository: repository.to_owned(),
+            actions,
+            expires_at: request.expires_at,
+            remaining_uses: request.max_uses,
+            revoked: false,
+        };
+        self.agent_grants.push(grant.clone());
+        Ok(grant)
+    }
+
+    pub fn enroll_agent_client(
+        &mut self,
+        name: &str,
+    ) -> Result<(AgentClient, zeroize::Zeroizing<String>), BrokerError> {
+        let (client, token) = enroll_client(name)?;
+        self.agent_clients.push(client.clone());
+        Ok((client, token))
+    }
+
+    pub fn authenticate_agent_client(
+        &self,
+        token: &str,
+    ) -> Result<AuthenticatedClient, BrokerError> {
+        authenticate_client(&self.agent_clients, token)
+    }
+
+    pub fn select_agent_client_for_owner(
+        &self,
+        client_id: &str,
+    ) -> Result<AuthenticatedClient, BrokerError> {
+        if self
+            .agent_clients
+            .iter()
+            .any(|client| client.id == client_id && !client.revoked)
+        {
+            Ok(AuthenticatedClient {
+                id: client_id.to_owned(),
+            })
+        } else {
+            Err(BrokerError::Unauthenticated)
+        }
+    }
+
+    pub fn revoke_agent_client(&mut self, client_id: &str) -> bool {
+        let Some(client) = self
+            .agent_clients
+            .iter_mut()
+            .find(|client| client.id == client_id && !client.revoked)
+        else {
+            return false;
+        };
+        client.revoked = true;
+        for grant in self
+            .agent_grants
+            .iter_mut()
+            .filter(|grant| grant.client_id == client_id)
+        {
+            grant.revoked = true;
+        }
+        true
+    }
+
+    pub fn revoke_agent_grant(&mut self, grant_id: &str) -> bool {
+        if let Some(grant) = self
+            .agent_grants
+            .iter_mut()
+            .find(|grant| grant.id == grant_id)
+        {
+            grant.revoked = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn suspend_agent_use(&mut self) {
+        self.settings.agent_use_enabled = false;
+    }
+
+    pub fn authorize_agent_use(
+        &mut self,
+        client: &AuthenticatedClient,
+        credential_id: &str,
+        destination: &str,
+        repository: &str,
+        action: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), BrokerError> {
+        if !self.settings.agent_use_enabled {
+            return Err(BrokerError::Disabled);
+        }
+        let destination = normalized_origin(destination)?;
+        if !self
+            .agent_clients
+            .iter()
+            .any(|registered| registered.id == client.id && !registered.revoked)
+        {
+            return Err(BrokerError::Unauthenticated);
+        }
+        let grant = self
+            .agent_grants
+            .iter_mut()
+            .rev()
+            .find(|grant| {
+                grant.client_id == client.id
+                    && grant.credential_id == credential_id
+                    && grant.destination == destination
+                    && grant.repository == repository
+                    && grant.actions.iter().any(|allowed| allowed == action)
+            })
+            .ok_or(BrokerError::GrantNotFound)?;
+        if grant.revoked {
+            return Err(BrokerError::Revoked);
+        }
+        if grant.expires_at.is_some_and(|expiry| expiry <= now) {
+            return Err(BrokerError::Expired);
+        }
+        if grant.remaining_uses == Some(0) {
+            return Err(BrokerError::LimitReached);
+        }
+        if !self.entries.iter().any(|entry| {
+            entry.id == credential_id && entry.is_api_key() && entry.deleted_at.is_none()
+        }) {
+            return Err(BrokerError::CredentialNotFound);
+        }
+        if let Some(remaining) = &mut grant.remaining_uses {
+            *remaining -= 1;
+        }
+        Ok(())
+    }
+
+    // shortcut: the HTTPS adapter is the next V1 slice; no caller receives this secret-bearing request yet.
+    #[allow(dead_code)]
+    fn prepare_github_issue(
+        &mut self,
+        client: &AuthenticatedClient,
+        credential_id: &str,
+        input: GithubIssueInput,
+        now: DateTime<Utc>,
+    ) -> Result<PreparedGithubIssue, BrokerError> {
+        if input.repository.trim() != input.repository
+            || input.repository.split('/').count() != 2
+            || input.title.is_empty()
+            || input.title.len() > 256
+            || input.body.len() > 65_536
+            || input
+                .title
+                .chars()
+                .chain(input.body.chars())
+                .any(|character| character == '\0')
+        {
+            return Err(BrokerError::InvalidOperation);
+        }
+        self.authorize_agent_use(
+            client,
+            credential_id,
+            GITHUB_API_ORIGIN,
+            &input.repository,
+            GITHUB_ISSUE_CREATE_ACTION,
+            now,
+        )?;
+        let credential = self
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.id == credential_id && entry.is_api_key() && entry.deleted_at.is_none()
+            })
+            .ok_or(BrokerError::CredentialNotFound)?;
+        if credential.password.is_empty() {
+            return Err(BrokerError::CredentialNotFound);
+        }
+        Ok(PreparedGithubIssue {
+            endpoint: format!("{GITHUB_API_ORIGIN}/repos/{}/issues", input.repository),
+            authorization: Zeroizing::new(credential.password.clone()),
+            title: input.title,
+            body: input.body,
+        })
+    }
+
+    pub fn execute_github_issue(
+        &mut self,
+        client_token: &str,
+        credential_id: &str,
+        input: GithubIssueInput,
+        now: DateTime<Utc>,
+    ) -> Result<GithubIssueResult, BrokerError> {
+        let client = self.authenticate_agent_client(client_token)?;
+        let prepared = self.prepare_github_issue(&client, credential_id, input, now)?;
+        crate::broker::execute_github_issue(prepared)
     }
 
     /// Remove an entry by ID
@@ -337,6 +686,9 @@ impl Vault {
                 notes: existing.notes.clone(),
                 totp_secret: existing.totp_secret.clone(),
                 fields: existing.fields.clone(),
+                kind: Some(existing.kind.clone()),
+                api_key: existing.api_key.clone(),
+                expires_at: existing.expires_at,
             };
             let mut updated = updated;
             updated.history = existing.history.clone();
@@ -369,6 +721,16 @@ impl Vault {
                     || e.url.to_lowercase().contains(&q)
                     || e.category.to_lowercase().contains(&q)
                     || e.tags.iter().any(|tag| tag.to_lowercase().contains(&q))
+                    || e.kind.to_lowercase().contains(&q)
+                    || (e.is_api_key()
+                        && [
+                            &e.api_key.provider,
+                            &e.api_key.account,
+                            &e.api_key.api_origin,
+                            &e.api_key.source_url,
+                        ]
+                        .iter()
+                        .any(|value| value.to_lowercase().contains(&q)))
             })
             .collect()
     }
@@ -376,10 +738,12 @@ impl Vault {
     /// Save the vault to an encrypted file using atomic write (tempfile -> rename)
     pub fn save_to_file(&self, path: &Path, key: &DerivedKey) -> Result<(), VaultError> {
         let vault_data = VaultData {
-            version: 2,
+            version: VAULT_VERSION,
             entries: self.entries.clone(),
             groups: self.groups.clone(),
             settings: self.settings.clone(),
+            agent_grants: self.agent_grants.clone(),
+            agent_clients: self.agent_clients.clone(),
         };
 
         let json_bytes = Zeroizing::new(serde_json::to_vec(&vault_data)?);
@@ -434,7 +798,7 @@ impl Vault {
         let key = crypto::derive_key(password, &salt)?;
         let decrypted_bytes = Zeroizing::new(crypto::decrypt(&key, &envelope)?);
         let vault_data: VaultData = serde_json::from_slice(&decrypted_bytes)?;
-        if !(1..=2).contains(&vault_data.version) {
+        if !(1..=VAULT_VERSION).contains(&vault_data.version) {
             return Err(VaultError::InvalidData("Unsupported vault version".into()));
         }
 
@@ -444,6 +808,8 @@ impl Vault {
                 entries: vault_data.entries,
                 groups: vault_data.groups,
                 settings: vault_data.settings,
+                agent_grants: vault_data.agent_grants,
+                agent_clients: vault_data.agent_clients,
             },
             key,
         ))
@@ -516,6 +882,7 @@ struct ImportContent<'a> {
     favorite: bool,
     tags: &'a [String],
     kind: &'a str,
+    api_key: &'a ApiKeyDetails,
     totp_secret: &'a str,
     expires_at: Option<DateTime<Utc>>,
     fields: &'a [(String, String)],
@@ -535,6 +902,7 @@ impl<'a> From<&'a VaultEntry> for ImportContent<'a> {
             favorite: entry.favorite,
             tags: &entry.tags,
             kind: &entry.kind,
+            api_key: &entry.api_key,
             totp_secret: &entry.totp_secret,
             expires_at: entry.expires_at,
             fields: &entry.fields,
@@ -570,6 +938,13 @@ pub fn read_csv(bytes: &[u8]) -> Result<Vec<VaultEntry>, VaultError> {
     };
     let user = column(&["username", "login_username", "user name"]);
     let password = column(&["password", "login_password"]);
+    let api_secret = column(&["api_key"]);
+    if password.is_some() && api_secret.is_some() {
+        return Err(VaultError::InvalidData(
+            "Use one secret column: password or api_key".into(),
+        ));
+    }
+    let secret = password.or(api_secret);
     let url = column(&["url", "login_uri"]);
     let title = column(&["title", "name", "service"]).or_else(|| {
         if user.is_some() && password.is_some() {
@@ -588,18 +963,26 @@ pub fn read_csv(bytes: &[u8]) -> Result<Vec<VaultEntry>, VaultError> {
     let group = column(&["group", "folder", "category"]);
     let tags = column(&["tags"]);
     let kind = column(&["type", "kind"]);
-    let known = [title, user, email, password, url, notes, group, tags, kind];
+    let provider = column(&["provider"]);
+    let account = column(&["account"]);
+    let api_origin = column(&["api_origin"]);
+    let source_url = column(&["source_url"]);
+    let expires_at = column(&["expires_at"]);
+    let known = [
+        title, user, email, secret, url, notes, group, tags, kind, provider, account, api_origin,
+        source_url, expires_at,
+    ];
     let mut entries = Vec::new();
     for row in reader.records() {
         let row = row?;
+        let number = entries.len() + 2;
         let get = |index: Option<usize>| index.and_then(|i| row.get(i)).unwrap_or("");
         if get(title).trim().is_empty() {
             return Err(VaultError::InvalidData(format!(
-                "CSV row {} has no title",
-                entries.len() + 2
+                "CSV row {number} has no title"
             )));
         }
-        let mut entry = VaultEntry::new(get(title), get(user), get(email), get(password));
+        let mut entry = VaultEntry::new(get(title), get(user), get(email), get(secret));
         entry.url = get(url).into();
         entry.notes = get(notes).into();
         if !get(group).is_empty() {
@@ -610,12 +993,34 @@ pub fn read_csv(bytes: &[u8]) -> Result<Vec<VaultEntry>, VaultError> {
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().into())
             .collect();
-        if get(kind).eq_ignore_ascii_case("note")
-            || get(kind) == "Secure note"
-            || entry.password.is_empty()
-        {
-            entry.kind = "Secure note".into();
+        entry.kind = match get(kind).trim().to_ascii_lowercase().as_str() {
+            "api key" | "api_key" | "api-key" => "API key",
+            "note" | "secure note" => "Secure note",
+            "login" | "password" => "Login",
+            "" if api_secret.is_some() => "API key",
+            "" if entry.password.is_empty() => "Secure note",
+            "" => "Login",
+            _ => {
+                return Err(VaultError::InvalidData(format!(
+                    "CSV row {number} has an unsupported type; use Login, API key or Secure note"
+                )))
+            }
         }
+        .into();
+        entry.api_key = ApiKeyDetails {
+            provider: get(provider).into(),
+            account: get(account).into(),
+            api_origin: get(api_origin).into(),
+            source_url: get(source_url).into(),
+        };
+        if !get(expires_at).trim().is_empty() {
+            entry.expires_at = Some(DateTime::parse_from_rfc3339(get(expires_at).trim())
+                .map_err(|_| VaultError::InvalidData(format!("CSV row {number} needs an RFC 3339 expiry such as 2027-01-31T23:59:59Z")))?
+                .with_timezone(&Utc));
+        }
+        entry
+            .validate()
+            .map_err(|error| VaultError::InvalidData(format!("CSV row {number}: {error}")))?;
         for (i, header) in headers.iter().enumerate() {
             if !known.contains(&Some(i)) && !row[i].is_empty() {
                 entry.fields.push((header.into(), row[i].into()));
@@ -634,7 +1039,20 @@ pub fn read_csv(bytes: &[u8]) -> Result<Vec<VaultEntry>, VaultError> {
 pub fn write_csv(entries: &[VaultEntry]) -> Result<Vec<u8>, VaultError> {
     let mut writer = csv::Writer::from_writer(Vec::new());
     writer.write_record([
-        "title", "username", "email", "password", "url", "notes", "group", "tags", "type",
+        "title",
+        "username",
+        "email",
+        "password",
+        "url",
+        "notes",
+        "group",
+        "tags",
+        "type",
+        "provider",
+        "account",
+        "api_origin",
+        "source_url",
+        "expires_at",
     ])?;
     for entry in entries.iter().filter(|e| e.deleted_at.is_none()) {
         writer.write_record([
@@ -647,9 +1065,103 @@ pub fn write_csv(entries: &[VaultEntry]) -> Result<Vec<u8>, VaultError> {
             &entry.category,
             &entry.tags.join(";"),
             &entry.kind,
+            &entry.api_key.provider,
+            &entry.api_key.account,
+            &entry.api_key.api_origin,
+            &entry.api_key.source_url,
+            &entry
+                .expires_at
+                .map(|date| date.to_rfc3339())
+                .unwrap_or_default(),
         ])?;
     }
     writer
         .into_inner()
         .map_err(|e| VaultError::Io(e.into_error()))
+}
+
+#[cfg(test)]
+mod broker_operation_tests {
+    use super::*;
+    use crate::broker::{AgentGrantRequest, BrokerError, GithubIssueInput, GITHUB_API_ORIGIN};
+
+    #[test]
+    fn github_issue_preparation_returns_only_connector_fields() {
+        let mut vault = Vault::new();
+        let mut entry = VaultEntry::new("GitHub", "", "", "synthetic-canary");
+        entry.kind = "API key".into();
+        let credential_id = entry.id.clone();
+        vault.add_entry(entry);
+        let (_, token) = vault.enroll_agent_client("local test agent").unwrap();
+        let client = vault.authenticate_agent_client(&token).unwrap();
+        vault.settings.agent_use_enabled = true;
+        vault
+            .create_agent_grant(AgentGrantRequest {
+                client: client.clone(),
+                credential_id: credential_id.clone(),
+                destination: GITHUB_API_ORIGIN.into(),
+                repository: "acme/widget".into(),
+                actions: vec!["issues.create".into()],
+                expires_at: None,
+                max_uses: None,
+            })
+            .unwrap();
+
+        let prepared = vault
+            .prepare_github_issue(
+                &client,
+                &credential_id,
+                GithubIssueInput {
+                    repository: "acme/widget".into(),
+                    title: "Synthetic issue".into(),
+                    body: "No real service call".into(),
+                },
+                Utc::now(),
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.endpoint,
+            "https://api.github.com/repos/acme/widget/issues"
+        );
+        assert_eq!(&*prepared.authorization, "synthetic-canary");
+        assert_eq!(prepared.title, "Synthetic issue");
+        assert_eq!(prepared.body, "No real service call");
+    }
+
+    #[test]
+    fn github_issue_preparation_rejects_invalid_input_before_consuming_grant() {
+        let mut vault = Vault::new();
+        let mut entry = VaultEntry::new("GitHub", "", "", "synthetic-canary");
+        entry.kind = "API key".into();
+        let credential_id = entry.id.clone();
+        vault.add_entry(entry);
+        let (_, token) = vault.enroll_agent_client("local test agent").unwrap();
+        let client = vault.authenticate_agent_client(&token).unwrap();
+        vault.settings.agent_use_enabled = true;
+        vault
+            .create_agent_grant(AgentGrantRequest {
+                client: client.clone(),
+                credential_id: credential_id.clone(),
+                destination: GITHUB_API_ORIGIN.into(),
+                repository: "acme/widget".into(),
+                actions: vec!["issues.create".into()],
+                expires_at: None,
+                max_uses: Some(1),
+            })
+            .unwrap();
+
+        assert_eq!(
+            vault.prepare_github_issue(
+                &client,
+                &credential_id,
+                GithubIssueInput {
+                    repository: "acme/widget/extra".into(),
+                    title: "Synthetic issue".into(),
+                    body: String::new(),
+                },
+                Utc::now(),
+            ),
+            Err(BrokerError::InvalidOperation)
+        );
+    }
 }

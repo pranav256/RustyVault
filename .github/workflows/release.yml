@@ -34,7 +34,9 @@ jobs:
       - name: Package Linux archive
         run: |
           cp target/x86_64-unknown-linux-gnu/release/rusty-vault .
-          tar -czf "$ARCHIVE_NAME" rusty-vault README.md LICENSE DESIGN.md assets docs
+          cp target/x86_64-unknown-linux-gnu/release/razkeep-agent .
+          cp target/x86_64-unknown-linux-gnu/release/razkeep-remote .
+          tar -czf "$ARCHIVE_NAME" rusty-vault razkeep-agent razkeep-remote README.md LICENSE DESIGN.md assets docs
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

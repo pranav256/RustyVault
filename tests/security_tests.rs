@@ -4,8 +4,8 @@ use rusty_vault::{
     crypto::{self, CryptoError, NONCE_LEN, SALT_LEN},
     generator::{generate_password, GeneratorConfig},
     vault::{
-        new_import_indices, read_csv, write_csv, Attachment, EntryRevision, Vault, VaultEntry,
-        VaultError,
+        new_import_indices, read_csv, write_csv, ApiKeyDetails, Attachment, EntryRevision, Vault,
+        VaultEntry, VaultError,
     },
 };
 use std::{fs, io::Cursor, panic::catch_unwind};
@@ -248,6 +248,9 @@ fn import_dedup_skips_exact_repeats_and_batch_duplicates_ignoring_bookkeeping() 
         username: String::new(),
         email: String::new(),
         password: "synthetic-earlier-secret".into(),
+        kind: None,
+        api_key: ApiKeyDetails::default(),
+        expires_at: None,
         url: String::new(),
         notes: String::new(),
         totp_secret: String::new(),
@@ -267,7 +270,7 @@ fn import_dedup_preserves_changed_credentials_whitespace_and_every_metadata_fiel
         "synthetic@example.test",
         "synthetic-secret",
     );
-    let changes: [fn(&mut VaultEntry); 15] = [
+    let changes: [fn(&mut VaultEntry); 19] = [
         |e| e.service.push(' '),
         |e| e.username.insert(0, ' '),
         |e| e.email.push(' '),
@@ -279,6 +282,10 @@ fn import_dedup_preserves_changed_credentials_whitespace_and_every_metadata_fiel
         |e| e.favorite = true,
         |e| e.tags.push("work".into()),
         |e| e.kind = "Secure note".into(),
+        |e| e.api_key.provider = "Example".into(),
+        |e| e.api_key.account = "Project".into(),
+        |e| e.api_key.api_origin = "https://api.example.test".into(),
+        |e| e.api_key.source_url = "https://example.test/keys".into(),
         |e| e.totp_secret = "synthetic-otp".into(),
         |e| e.expires_at = Some(e.created_at),
         |e| e.fields.push(("Label".into(), "Value".into())),
@@ -409,7 +416,7 @@ fn vault_loading_rejects_malformed_envelopes_and_inner_payloads() {
     for plaintext in [
         b"not json".as_slice(),
         br#"{"version":0,"entries":[]}"#.as_slice(),
-        br#"{"version":3,"entries":[]}"#.as_slice(),
+        br#"{"version":5,"entries":[]}"#.as_slice(),
         br#"{"version":2,"entries":"invalid"}"#.as_slice(),
     ] {
         let mut invalid = crypto::encrypt(&key, plaintext).unwrap();
@@ -580,6 +587,9 @@ fn updates_bound_history_and_ignore_caller_injected_revisions() {
             username: String::new(),
             email: String::new(),
             password: "caller-controlled-history".into(),
+            kind: None,
+            api_key: ApiKeyDetails::default(),
+            expires_at: None,
             url: String::new(),
             notes: String::new(),
             totp_secret: String::new(),

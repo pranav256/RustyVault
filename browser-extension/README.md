@@ -1,4 +1,4 @@
-# RustyVault for Firefox, Chrome, Edge and Brave
+# Razkeep for Firefox, Chrome, Edge and Brave
 
 The MV3 extension connects to the Windows desktop app over a localhost-only
 socket using Chrome-compatible native messaging. It matches exact HTTPS origins. Logins fill
@@ -21,12 +21,12 @@ submitted login forms on that exact origin, including on future visits.
    The script writes separate Firefox and Chromium manifests in `native-hosts/` and registers
    them for the current Windows user in Firefox, Chrome, Edge and Brave.
 3. In Firefox, open `about:debugging#/runtime/this-firefox` and choose **Load Temporary Add-on**, selecting `manifest.json`. In Chrome, Edge or Brave, open the extensions page, turn on **Developer mode**, and select **Load unpacked**. Choose the `browser-extension` directory.
-4. Unlock RustyVault (and reload the extension if it was already open). In **Settings**, enable **Connect to the
-   RustyVault extension**. This opt-in setting is encrypted with the vault and is
+4. Unlock Razkeep (and reload the extension if it was already open). In **Settings**, enable **Connect to the
+   Razkeep extension**. This opt-in setting is encrypted with the vault and is
    off by default. Demo mode never opens the browser connection.
 5. Open the extension popup on a site, grant access for that HTTPS site, then
    choose a matching login. To save, submit a login on the site and choose **Save
-   login** from the popup. Confirm the website and account in RustyVault.
+   login** from the popup. Confirm the website and account in Razkeep.
 
 The v0.1.2 release and source-checkout scripts are unsigned. Windows release
 signing is planned after SignPath approval; see the
@@ -47,10 +47,17 @@ and `src/browser.rs`.
 
 Run extension checks using `npm test --prefix browser-extension`.
 
+## Appearance
+
+Open **Appearance** at the bottom of the popup to choose Ink & Lemon, Candy Cloud,
+Blueprint or Type Foundry, then select Dark or Light. Dark Ink &
+Lemon is the default. The choice applies immediately and stays in this browser;
+desktop appearance is selected separately in the app's Settings.
+
 ## Uninstall
 
-Disable **Connect to the RustyVault extension** in the app, then lock and close
-RustyVault. Remove the extension from each browser's extensions page. From the
+Disable **Connect to the Razkeep extension** in the app, then lock and close
+Razkeep. Remove the extension from each browser's extensions page. From the
 same extracted release or source directory used for installation, run this in
 PowerShell to remove the current user's native-host registrations and generated
 manifests:
@@ -69,7 +76,7 @@ if (Test-Path -LiteralPath '.\browser-extension\native-hosts') {
 
 You can then remove the extracted application files. These steps preserve your
 encrypted vault, backups and custom vault files; do not delete those files or
-RustyVault's OS data directory unless you also intend to erase your saved data.
+Razkeep's OS data directory unless you also intend to erase your saved data.
 
 ## Browser coverage and limits
 
@@ -87,7 +94,7 @@ it requires a separate macOS Safari extension wrapper and signing.
 Enabling a site records its exact HTTPS origin (scheme, hostname and port).
 Browser host permissions cover all ports on a hostname; the additional exact-origin
 check runs before reading submitted credentials and again before staging them.
-Only approved origin strings are stored in extension storage, never passwords.
+Approved origin strings and appearance preferences are stored in extension storage, never passwords.
 Browser autofill means selecting a matching login in the popup; it never submits
 forms or fills without that selection. Browser APIs cannot silently extract the
 browser's built-in password database. To migrate existing passwords, use CSV import.
