@@ -14,18 +14,18 @@ test("real DOM: form destinations, named controls and image submitters", { skip:
   try {
     const page = await browser.newPage();
     await page.route("**/*", route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Synthetic form tests</title>" }));
-    await page.goto("https://rustyvault.test/login");
+    await page.goto("https://razkeep.test/login");
     const cases = [
       ["ordinary same-origin form", "", "", "", true],
       ["same-origin relative action", "/session", "", "", true],
-      ["normalized default port", "https://rustyvault.test:443/session", "", "", true],
+      ["normalized default port", "https://razkeep.test:443/session", "", "", true],
       ["cross-origin form", "https://outside.test/session", "", "", false],
-      ["HTTP form", "http://rustyvault.test/session", "", "", false],
-      ["different port", "https://rustyvault.test:444/session", "", "", false],
+      ["HTTP form", "http://razkeep.test/session", "", "", false],
+      ["different port", "https://razkeep.test:444/session", "", "", false],
       ["button override", "/session", '<button formaction="https://outside.test/session">Continue</button>', "", false],
       ["relative button override", "/session", '<button formaction="/other-session">Continue</button>', "", true],
       ["protocol-relative override", "/session", '<button formaction="//outside.test/session">Continue</button>', "", false],
-      ["HTTP submitter override", "/session", '<button formaction="http://rustyvault.test/session">Continue</button>', "", false],
+      ["HTTP submitter override", "/session", '<button formaction="http://razkeep.test/session">Continue</button>', "", false],
       ["image override", "/session", '<input type="image" formaction="https://outside.test/session">', "", false],
       ["external image override", "/session", "", '<input form="login" type="image" formaction="https://outside.test/session">', false],
       ["external button override", "/session", "", '<button form="login" formaction="https://outside.test/session">Continue</button>', false],
@@ -63,7 +63,7 @@ test("real DOM: form destinations, named controls and image submitters", { skip:
       ["same-origin submitter override", "https://outside.test/session", "", 'formaction="/local-session"', true],
     ]) {
       await t.test(name, async () => {
-        await page.goto("https://rustyvault.test/login");
+        await page.goto("https://razkeep.test/login");
         await page.setContent(`<form action="${action}">${extra}<input type="password" value="synthetic-password"><button ${override}>Continue</button></form>`);
         await page.evaluate(() => {
           window.testMessages = [];
@@ -74,7 +74,7 @@ test("real DOM: form destinations, named controls and image submitters", { skip:
           document.addEventListener("submit", event => event.preventDefault());
         });
         await page.addScriptTag({ content });
-        await page.waitForFunction(() => window.__rustyVaultListener === true);
+        await page.waitForFunction(() => window.__razkeepListener === true);
         await page.getByRole("button", { name: "Continue" }).click();
         const submitted = await page.evaluate(() => window.testMessages.filter(message => message.action === "submitted"));
         assert.equal(submitted.length, Number(allowed));

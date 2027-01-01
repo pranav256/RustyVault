@@ -1,9 +1,9 @@
 (async () => {
   const api = globalThis.browser || globalThis.chrome;
-  if (globalThis.__rustyVaultListener) return;
+  if (globalThis.__razkeepListener) return;
   const access = await api.runtime.sendMessage({ action: "siteAccess", origin: location.origin }).catch(() => null);
-  if (!access?.allowed || globalThis.__rustyVaultListener) return;
-  globalThis.__rustyVaultListener = true;
+  if (!access?.allowed || globalThis.__razkeepListener) return;
+  globalThis.__razkeepListener = true;
   document.addEventListener("submit", event => {
     if (!event.isTrusted || location.protocol !== "https:" || !(event.target instanceof HTMLFormElement)) return;
     const form = event.target;

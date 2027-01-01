@@ -6,7 +6,7 @@ mod browser_import;
 use appearance::{Appearance, Palette, Theme};
 use browser_import::{BraveExportWatch, BrowserKind};
 use eframe::egui::{self, RichText, Vec2};
-use rusty_vault::{
+use razkeep::{
     browser::{self, Request as BrowserRequest, Response as BrowserResponse},
     crypto::{self, DerivedKey},
     generator::{generate_passphrase, generate_password, GeneratorConfig},
@@ -15,9 +15,25 @@ use rusty_vault::{
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use zeroize::{Zeroize, Zeroizing};
+
+fn brand_mark(dark: bool, side: f32) -> egui::Image<'static> {
+    let (uri, bytes): (&str, &[u8]) = if dark {
+        (
+            "bytes://razkeep-mark-dark.svg",
+            include_bytes!("../assets/razkeep-mark-dark.svg"),
+        )
+    } else {
+        (
+            "bytes://razkeep-mark-light.svg",
+            include_bytes!("../assets/razkeep-mark-light.svg"),
+        )
+    };
+    egui::Image::from_bytes(uri, bytes).fit_to_exact_size(Vec2::splat(side))
+}
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -39,14 +55,14 @@ fn main() -> eframe::Result<()> {
             .with_inner_size(size)
             .with_min_inner_size([900.0, 650.0])
             .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/rustyvault.png"))
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/razkeep.png"))
                     .expect("The bundled Razkeep icon must be a valid PNG"),
             )
             .with_title(if demo { "Razkeep — Demo" } else { "Razkeep" }),
         ..Default::default()
     };
     eframe::run_native(
-        "RustyVault",
+        "Razkeep",
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -345,6 +361,7 @@ struct App {
     brave_import_watch: Option<(BraveExportWatch, PathBuf, Instant)>,
     brave_import_next_poll: Instant,
     browser_last_seen: Option<Instant>,
+    agent_job: Option<mpsc::Receiver<()>>,
     agent_client_name: String,
     agent_token_once: Option<Zeroizing<String>>,
     agent_token_revealed: bool,
@@ -419,6 +436,7 @@ impl App {
             brave_import_watch: None,
             brave_import_next_poll: Instant::now(),
             browser_last_seen: None,
+            agent_job: None,
             agent_client_name: String::new(),
             agent_token_once: None,
             agent_token_revealed: false,
@@ -1074,14 +1092,7 @@ impl App {
         let colors = Palette::get(ui.ctx());
         ui.add_space((ui.available_height() / 2.0 - 310.0).max(16.0));
         ui.vertical_centered(|ui| {
-            ui.add(
-                egui::Image::from_bytes(
-                    "bytes://key.svg",
-                    include_bytes!("../assets/icons/key-round.svg"),
-                )
-                .fit_to_exact_size(Vec2::splat(32.0))
-                .tint(colors.brand),
-            );
+            ui.add(brand_mark(self.appearance.dark, 40.0));
             ui.add_space(8.0);
             ui.label(RichText::new("Razkeep").font(display(36.0)));
             ui.label(RichText::new("Your passwords. On your computer.").color(colors.muted));
@@ -1272,14 +1283,7 @@ impl App {
                     ui.disable();
                 }
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::Image::from_bytes(
-                            "bytes://key.svg",
-                            include_bytes!("../assets/icons/key-round.svg"),
-                        )
-                        .fit_to_exact_size(Vec2::splat(20.0))
-                        .tint(colors.brand),
-                    );
+                    ui.add(brand_mark(self.appearance.dark, 24.0));
                     ui.label(RichText::new("Razkeep").font(display(20.0)));
                 });
                 if colors.theme == Theme::InkLemon {
@@ -2628,7 +2632,68 @@ impl App {
     }
 }
 impl App {
+    fn prepare_agent_issue(
+        &mut self,
+        client_token: &str,
+        credential_id: &str,
+        input: razkeep::broker::GithubIssueInput,
+    ) -> Result<razkeep::broker::PreparedGithubIssue, String> {
+        let current = self
+            .vault
+            .as_ref()
+            .filter(|vault| !self.demo && vault.settings.agent_service_enabled)
+            .ok_or_else(|| "Local agent service is disabled".to_string())?;
+        let mut next = current.clone();
+        let prepared = next
+            .prepare_github_issue_for_client(client_token, credential_id, input, chrono::Utc::now())
+            .map_err(|error| error.to_string())?;
+        // Reserve uses on disk before any request can reach the service.
+        if !self.commit(next, "Agent credential use authorized") {
+            return Err("Credential use could not be saved. No request was sent.".into());
+        }
+        Ok(prepared)
+    }
+
+    fn start_agent_job(
+        &mut self,
+        ctx: &egui::Context,
+        reply: mpsc::SyncSender<BrowserResponse>,
+        deadline: Instant,
+        execute: impl FnOnce() -> BrowserResponse + Send + 'static,
+    ) {
+        let (finished, receiver) = mpsc::channel();
+        self.agent_job = Some(receiver);
+        let wake = ctx.clone();
+        let failed_reply = reply.clone();
+        if std::thread::Builder::new()
+            .name("razkeep-github".into())
+            .spawn(move || {
+                let response = if Instant::now() < deadline {
+                    execute()
+                } else {
+                    BrowserResponse::error(browser::REQUEST_EXPIRED)
+                };
+                let _ = finished.send(());
+                let _ = reply.send(response);
+                wake.request_repaint();
+            })
+            .is_err()
+        {
+            self.agent_job = None;
+            let _ = failed_reply.send(BrowserResponse::error(
+                "The operation could not start. No request was sent.",
+            ));
+        }
+    }
+
     fn browser_requests(&mut self, ctx: &egui::Context) {
+        if self
+            .agent_job
+            .as_ref()
+            .is_some_and(|job| !matches!(job.try_recv(), Err(mpsc::TryRecvError::Empty)))
+        {
+            self.agent_job = None;
+        }
         let enabled = !self.demo
             && self
                 .vault
@@ -2673,30 +2738,36 @@ impl App {
                 body,
             } = &incoming.request
             {
-                if !self
-                    .vault
-                    .as_ref()
-                    .is_some_and(|vault| vault.settings.agent_service_enabled)
-                {
-                    BrowserResponse::error("Local agent service is disabled")
+                if self.agent_job.is_some() {
+                    BrowserResponse::error("A GitHub operation is already in progress")
                 } else {
-                    match self.vault.as_mut().unwrap().execute_github_issue(
+                    match self.prepare_agent_issue(
                         client_token,
                         credential_id,
-                        rusty_vault::broker::GithubIssueInput {
+                        razkeep::broker::GithubIssueInput {
                             repository: repository.clone(),
                             title: title.clone(),
                             body: body.clone(),
                         },
-                        chrono::Utc::now(),
                     ) {
-                        Ok(result) => {
-                            let mut response = BrowserResponse::success();
-                            response.issue_number = Some(result.number);
-                            response.issue_url = Some(result.url);
-                            response
+                        Ok(prepared) => {
+                            self.start_agent_job(
+                                ctx,
+                                incoming.reply,
+                                incoming.deadline,
+                                move || match prepared.execute() {
+                                    Ok(result) => {
+                                        let mut response = BrowserResponse::success();
+                                        response.issue_number = Some(result.number);
+                                        response.issue_url = Some(result.url);
+                                        response
+                                    }
+                                    Err(error) => BrowserResponse::error(error.to_string()),
+                                },
+                            );
+                            return;
                         }
-                        Err(error) => BrowserResponse::error(error.to_string()),
+                        Err(error) => BrowserResponse::error(error),
                     }
                 }
             } else if matches!(&incoming.request, BrowserRequest::Save { .. }) {
@@ -2803,7 +2874,7 @@ ui.add_space(8.0);egui::Grid::new("security-timing").num_columns(2).spacing([24.
             settings_section(ui, "Agent credential use", |ui| {
                 ui.label(
                     RichText::new(
-                        "Agent transport is not connected yet. Enrolment and saved permissions do not let agents use credentials in this build.",
+                        "Agents can create GitHub issues only while this service is enabled, the vault is unlocked and a matching saved permission is valid.",
                     )
                     .small()
                     .color(colors.muted),
@@ -2819,7 +2890,7 @@ ui.add_space(8.0);egui::Grid::new("security-timing").num_columns(2).spacing([24.
                     "Enable local agent service",
                 );
                 ui.label(
-                    RichText::new("Off by default. Locking the vault suspends agent use.")
+                    RichText::new("Off by default. Locking or revoking blocks later operations. An operation already started can still finish.")
                         .small()
                         .color(colors.muted),
                 );
@@ -2947,11 +3018,11 @@ ui.add_space(8.0);egui::Grid::new("security-timing").num_columns(2).spacing([24.
                             let mut next = self.vault.as_ref().unwrap().clone();
                             let max_uses = parse_agent_use_limit(&self.agent_grant_use_limit);
                             let result = max_uses.and_then(|max_uses| selected_credential
-                                .ok_or(rusty_vault::broker::BrokerError::CredentialNotFound)
+                                .ok_or(razkeep::broker::BrokerError::CredentialNotFound)
                                 .and_then(|(credential_id, _)| {
                                     let selected_client =
                                         next.select_agent_client_for_owner(&client.id)?;
-                                    next.create_agent_grant(rusty_vault::broker::AgentGrantRequest {
+                                    next.create_agent_grant(razkeep::broker::AgentGrantRequest {
                                         client: selected_client,
                                         credential_id: credential_id.to_owned(),
                                         destination: self.agent_grant_destination.clone(),
@@ -3023,7 +3094,7 @@ ui.add_space(8.0);egui::Grid::new("security-timing").num_columns(2).spacing([24.
                 }
             });
             settings_section(ui, "Backups and import", |ui| {
-ui.label(RichText::new("The previous encrypted file is kept as vault.enc.bak after every save.").color(colors.muted));ui.horizontal_wrapped(|ui|{if ui.add_enabled(!self.demo,egui::Button::new("Encrypted backup…")).clicked(){if let Some(path)=rfd::FileDialog::new().add_filter("Encrypted vault",&["enc"]).set_file_name("rustyvault-backup.enc").save_file(){if let Err(e)=self.check_export_path(&path).and_then(|_|self.check_export_path(&path.with_extension("enc.bak"))){self.error=Some(e.to_string());}else if let Some(key)=&self.key{match self.vault.as_ref().unwrap().save_to_file(&path,key){Ok(())=>self.notice="Encrypted backup saved".into(),Err(e)=>self.error=Some(e.to_string())}}else{self.error=Some("Backups are unavailable in demo mode".into());}}}
+ui.label(RichText::new("The previous encrypted file is kept as vault.enc.bak after every save.").color(colors.muted));ui.horizontal_wrapped(|ui|{if ui.add_enabled(!self.demo,egui::Button::new("Encrypted backup…")).clicked(){if let Some(path)=rfd::FileDialog::new().add_filter("Encrypted vault",&["enc"]).set_file_name("razkeep-backup.enc").save_file(){if let Err(e)=self.check_export_path(&path).and_then(|_|self.check_export_path(&path.with_extension("enc.bak"))){self.error=Some(e.to_string());}else if let Some(key)=&self.key{match self.vault.as_ref().unwrap().save_to_file(&path,key){Ok(())=>self.notice="Encrypted backup saved".into(),Err(e)=>self.error=Some(e.to_string())}}else{self.error=Some("Backups are unavailable in demo mode".into());}}}
                 if ui.button("Import CSV...").clicked() { self.choose_csv(false); }
                 if ui.add_enabled(!self.demo,egui::Button::new("Import legacy emails.txt…")).clicked(){if let Some(path)=rfd::FileDialog::new().add_filter("Legacy text",&["txt"]).pick_file(){let mut imported=Vault::new();match imported.import_legacy_txt(&path){Ok(_)=>{self.pending_import=Some(imported.entries);self.pending_import_indices=None;},Err(e)=>self.error=Some(e.to_string())}}}
                 if ui.add_enabled(!self.demo,egui::Button::new("Export plaintext CSV…")).clicked(){self.confirmation=Some(Confirm::Export);}
@@ -3099,7 +3170,7 @@ form_field(ui,"Current master password",&mut self.master,true);form_field(ui,"Ne
                     }
                     Confirm::Export => {
                         if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("rustyvault-export.csv")
+                            .set_file_name("razkeep-export.csv")
                             .save_file()
                         {
                             match vault::write_csv(&self.vault.as_ref().unwrap().entries).and_then(
@@ -3555,7 +3626,7 @@ fn read_small_file(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn parse_agent_use_limit(input: &str) -> Result<Option<u64>, rusty_vault::broker::BrokerError> {
+fn parse_agent_use_limit(input: &str) -> Result<Option<u64>, razkeep::broker::BrokerError> {
     if input.trim().is_empty() {
         return Ok(None);
     }
@@ -3565,7 +3636,7 @@ fn parse_agent_use_limit(input: &str) -> Result<Option<u64>, rusty_vault::broker
         .ok()
         .filter(|value| *value > 0)
         .map(Some)
-        .ok_or(rusty_vault::broker::BrokerError::InvalidGrant)
+        .ok_or(razkeep::broker::BrokerError::InvalidGrant)
 }
 
 #[cfg(test)]
@@ -3579,11 +3650,11 @@ mod app_tests {
         assert_eq!(parse_agent_use_limit("12"), Ok(Some(12)));
         assert_eq!(
             parse_agent_use_limit("0"),
-            Err(rusty_vault::broker::BrokerError::InvalidGrant)
+            Err(razkeep::broker::BrokerError::InvalidGrant)
         );
         assert_eq!(
             parse_agent_use_limit("many"),
-            Err(rusty_vault::broker::BrokerError::InvalidGrant)
+            Err(razkeep::broker::BrokerError::InvalidGrant)
         );
     }
 
@@ -3605,7 +3676,7 @@ mod app_tests {
     #[test]
     fn native_window_icon_is_valid_and_square() {
         let icon =
-            eframe::icon_data::from_png_bytes(include_bytes!("../assets/rustyvault.png")).unwrap();
+            eframe::icon_data::from_png_bytes(include_bytes!("../assets/razkeep.png")).unwrap();
         assert!(icon.width >= 64);
         assert_eq!(icon.width, icon.height);
         assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
@@ -3867,6 +3938,126 @@ mod app_tests {
         assert!(app.vault.as_ref().unwrap().entries.is_empty());
         assert_eq!(app.editing.as_ref().unwrap().service, "Draft");
         assert!(app.error.as_ref().unwrap().contains("Nothing was saved"));
+    }
+
+    fn agent_test_app(path: PathBuf) -> (App, Zeroizing<String>, String) {
+        let mut app = App::new(false, Some(path));
+        let mut vault = Vault::new();
+        vault.settings.agent_service_enabled = true;
+        vault.settings.agent_use_enabled = true;
+        let mut entry = VaultEntry::new("GitHub", "", "", "synthetic-service-key");
+        entry.kind = "API key".into();
+        let credential_id = entry.id.clone();
+        vault.add_entry(entry);
+        let (_, token) = vault.enroll_agent_client("Synthetic agent").unwrap();
+        vault
+            .create_agent_grant(razkeep::broker::AgentGrantRequest {
+                client: vault.authenticate_agent_client(&token).unwrap(),
+                credential_id: credential_id.clone(),
+                destination: razkeep::broker::GITHUB_API_ORIGIN.into(),
+                repository: "acme/widget".into(),
+                actions: vec!["issues.create".into()],
+                expires_at: None,
+                max_uses: Some(1),
+            })
+            .unwrap();
+        app.key = Some(crypto::derive_key("synthetic master passphrase", &vault.salt).unwrap());
+        assert!(app.commit(vault, "Test setup"));
+        (app, token, credential_id)
+    }
+
+    fn synthetic_github_issue() -> razkeep::broker::GithubIssueInput {
+        razkeep::broker::GithubIssueInput {
+            repository: "acme/widget".into(),
+            title: "Synthetic issue".into(),
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn agent_use_reservation_survives_lock_and_reload_before_dispatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vault.enc");
+        let (mut app, token, credential_id) = agent_test_app(path.clone());
+        let prepared = app
+            .prepare_agent_issue(&token, &credential_id, synthetic_github_issue())
+            .unwrap();
+        drop(prepared);
+        app.lock(&egui::Context::default());
+        let mut reopened = App::new(false, Some(path));
+        reopened.master = "synthetic master passphrase".into();
+        reopened.unlock();
+        assert_eq!(
+            reopened.vault.as_ref().unwrap().agent_grants[0].remaining_uses,
+            Some(0)
+        );
+        assert!(reopened
+            .prepare_agent_issue(&token, &credential_id, synthetic_github_issue())
+            .is_err());
+    }
+
+    #[test]
+    fn failed_agent_use_save_prevents_dispatch_and_preserves_the_grant() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vault.enc");
+        let (mut app, token, credential_id) = agent_test_app(path.clone());
+        let blocker = directory.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        app.path = blocker.join("vault.enc");
+        let error = app
+            .prepare_agent_issue(&token, &credential_id, synthetic_github_issue())
+            .unwrap_err();
+        let output = serde_json::to_string(&error).unwrap();
+        assert!(!output.contains("synthetic-service-key"));
+        assert!(!output.contains(token.as_str()));
+        assert_eq!(
+            app.vault.as_ref().unwrap().agent_grants[0].remaining_uses,
+            Some(1)
+        );
+        let (stored, _) = Vault::load_from_file(&path, "synthetic master passphrase").unwrap();
+        assert_eq!(stored.agent_grants[0].remaining_uses, Some(1));
+    }
+
+    #[test]
+    fn an_in_flight_agent_operation_does_not_block_locking() {
+        let mut app = App::new(true, None);
+        let ctx = egui::Context::default();
+        let (reply, result) = mpsc::sync_channel(1);
+        let (started, running) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        app.start_agent_job(
+            &ctx,
+            reply,
+            Instant::now() + Duration::from_secs(5),
+            move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                BrowserResponse::success()
+            },
+        );
+        running.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.lock(&ctx);
+        assert!(app.vault.is_none() && app.key.is_none());
+        assert!(app.agent_job.is_some());
+        release.send(()).unwrap();
+        result.recv_timeout(Duration::from_secs(2)).unwrap();
+        app.browser_requests(&ctx);
+        assert!(app.agent_job.is_none());
+    }
+
+    #[test]
+    fn an_expired_agent_request_never_reaches_the_connector() {
+        let mut app = App::new(true, None);
+        let (reply, result) = mpsc::sync_channel(1);
+        app.start_agent_job(
+            &egui::Context::default(),
+            reply,
+            Instant::now() - Duration::from_secs(1),
+            || panic!("An expired request must not execute"),
+        );
+        let response = result.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!response.ok);
+        assert_eq!(response.error.as_deref(), Some(browser::REQUEST_EXPIRED));
     }
 
     #[test]

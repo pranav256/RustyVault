@@ -4,13 +4,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let origin = if args
         .get(1)
-        .is_some_and(|id| id == rusty_vault::browser::FIREFOX_EXTENSION_ID)
+        .is_some_and(|id| id == razkeep::browser::FIREFOX_EXTENSION_ID)
     {
         &args[1]
     } else {
         args.first().map(String::as_str).unwrap_or_default()
     };
-    if rusty_vault::browser::native_host(
+    if razkeep::browser::native_host(
         origin,
         &mut std::io::stdin().lock(),
         &mut std::io::stdout().lock(),

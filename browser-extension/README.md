@@ -15,6 +15,10 @@ submitted login forms on that exact origin, including on future visits.
 
 ## Install
 
+The bridge executable is now `razkeep-bridge.exe`. Existing native-host and Firefox
+IDs remain stable. Run the installer again after updating an older installation or
+moving its folder so the registration points at the current executable.
+
 1. Extract the Windows release archive, or build both executables from source:
    `cargo build --release`.
 2. Run `powershell -File .\browser-extension\install-native-host.ps1`.

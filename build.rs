@@ -2,7 +2,7 @@
 fn main() -> std::io::Result<()> {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
-            .set_icon("assets/rustyvault.ico")
+            .set_icon("assets/razkeep.ico")
             .set("ProductName", "Razkeep")
             .set("ProductVersion", env!("CARGO_PKG_VERSION"))
             .compile()?;

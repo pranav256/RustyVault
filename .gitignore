@@ -7,3 +7,6 @@ emails.txt
 *.enc.lock
 
 /browser-extension/native-hosts/
+/.eidova/
+/.playwright-mcp/
+/.serena/

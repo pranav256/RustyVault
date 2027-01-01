@@ -1,14 +1,18 @@
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::time::Duration;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 pub const GITHUB_API_ORIGIN: &str = "https://api.github.com";
 pub const GITHUB_ISSUE_CREATE_ACTION: &str = "issues.create";
+pub const GITHUB_OUTCOME_UNKNOWN: &str =
+    "The GitHub issue outcome is unknown. Check the repository before retrying.";
+const GITHUB_OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GithubIssueInput {
@@ -24,14 +28,25 @@ pub struct GithubIssueResult {
     pub url: String,
 }
 
-// shortcut: the HTTPS adapter is the next V1 slice; keep the secret-bearing request crate-private until it owns transport.
-#[allow(dead_code)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PreparedGithubIssue {
-    pub endpoint: String,
-    pub authorization: Zeroizing<String>,
-    pub title: String,
-    pub body: String,
+#[derive(PartialEq, Eq)]
+pub struct PreparedGithubIssue {
+    pub(crate) endpoint: String,
+    pub(crate) authorization: Zeroizing<String>,
+    pub(crate) title: String,
+    pub(crate) body: String,
+}
+
+impl std::fmt::Debug for PreparedGithubIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedGithubIssue")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedGithubIssue {
+    pub fn execute(self) -> Result<GithubIssueResult, BrokerError> {
+        execute_github_issue(self)
+    }
 }
 
 #[derive(Deserialize)]
@@ -40,24 +55,71 @@ struct GithubIssueResponse {
     html_url: String,
 }
 
-#[allow(dead_code)]
 pub(crate) fn execute_github_issue(
     prepared: PreparedGithubIssue,
 ) -> Result<GithubIssueResult, BrokerError> {
-    let address = ("api.github.com", 443)
-        .to_socket_addrs()
+    run_with_deadline(GITHUB_OPERATION_TIMEOUT, send_github_issue(prepared))
+}
+
+fn run_with_deadline(
+    budget: Duration,
+    operation: impl Future<Output = Result<GithubIssueResult, BrokerError>>,
+) -> Result<GithubIssueResult, BrokerError> {
+    static RUNTIME: OnceLock<std::io::Result<tokio::runtime::Runtime>> = OnceLock::new();
+    let deadline = Instant::now() + budget;
+    let runtime = RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .max_blocking_threads(2)
+                .enable_all()
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| BrokerError::Transport)?;
+    runtime.block_on(async {
+        tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            operation,
+        )
+        .await
+        .unwrap_or(Err(BrokerError::OutcomeUnknown))
+    })
+}
+
+async fn send_github_issue(
+    prepared: PreparedGithubIssue,
+) -> Result<GithubIssueResult, BrokerError> {
+    let repository = prepared
+        .endpoint
+        .strip_prefix("https://api.github.com/repos/")
+        .and_then(|path| path.strip_suffix("/issues"))
+        .filter(|repository| {
+            repository.split('/').count() == 2
+                && repository.split('/').all(|part| {
+                    !part.is_empty()
+                        && part != "."
+                        && part != ".."
+                        && part.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                        })
+                })
+        })
+        .ok_or(BrokerError::InvalidOperation)?;
+    let address = tokio::net::lookup_host(("api.github.com", 443))
+        .await
         .map_err(|_| BrokerError::Transport)?
         .find(|address| is_public_address(address.ip()))
         .ok_or(BrokerError::PrivateDestination)?;
-    let client = reqwest::blocking::Client::builder()
+    let client = reqwest::Client::builder()
         .use_rustls_tls()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
+        .timeout(GITHUB_OPERATION_TIMEOUT)
         .resolve("api.github.com", SocketAddr::new(address.ip(), 443))
         .build()
         .map_err(|_| BrokerError::Transport)?;
-    let response = client
+    let mut response = client
         .post(&prepared.endpoint)
         .bearer_auth(&*prepared.authorization)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
@@ -67,7 +129,11 @@ pub(crate) fn execute_github_issue(
             "body": prepared.body,
         }))
         .send()
-        .map_err(|_| BrokerError::Transport)?;
+        .await
+        .map_err(|_| BrokerError::OutcomeUnknown)?;
+    if response.status().is_server_error() {
+        return Err(BrokerError::OutcomeUnknown);
+    }
     if !response.status().is_success() {
         return Err(BrokerError::UpstreamRejected);
     }
@@ -78,37 +144,32 @@ pub(crate) fn execute_github_issue(
         return Err(BrokerError::InvalidResponse);
     }
     let mut body = Zeroizing::new(Vec::new());
-    response
-        .take(65_537)
-        .read_to_end(&mut body)
-        .map_err(|_| BrokerError::InvalidResponse)?;
-    if body.len() > 65_536 {
-        return Err(BrokerError::InvalidResponse);
-    }
-    let result: GithubIssueResponse =
-        serde_json::from_slice(&body).map_err(|_| BrokerError::InvalidResponse)?;
-    let url = url::Url::parse(&result.html_url).map_err(|_| BrokerError::InvalidResponse)?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
-        || url.username() != ""
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path_segments().is_none_or(|mut segments| {
-            segments.next().is_none_or(str::is_empty)
-                || segments.next().is_none_or(str::is_empty)
-                || segments.next() != Some("issues")
-                || segments
-                    .next()
-                    .is_none_or(|number| number.parse::<u64>().is_err())
-                || segments.next().is_some()
-        })
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| BrokerError::InvalidResponse)?
     {
+        if body.len() + chunk.len() > 65_536 {
+            return Err(BrokerError::InvalidResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_github_issue_response(&body, repository)
+}
+
+fn parse_github_issue_response(
+    body: &[u8],
+    repository: &str,
+) -> Result<GithubIssueResult, BrokerError> {
+    let result: GithubIssueResponse =
+        serde_json::from_slice(body).map_err(|_| BrokerError::InvalidResponse)?;
+    let url = format!("https://github.com/{repository}/issues/{}", result.number);
+    if result.number == 0 || !result.html_url.eq_ignore_ascii_case(&url) {
         return Err(BrokerError::InvalidResponse);
     }
     Ok(GithubIssueResult {
         number: result.number,
-        url: result.html_url,
+        url,
     })
 }
 
@@ -166,29 +227,61 @@ mod connector_validation_tests {
             "http://github.com/acme/widget/issues/42",
             "https://attacker.test/acme/widget/issues/42",
             "https://github.com/acme/widget/issues/not-a-number",
+            "https://github.com/acme/widget/issues/43",
+            "https://github.com/canary-key/widget/issues/42",
+            "https://github.com/acme/canary-key/issues/42",
+            "https://github.com:444/acme/widget/issues/42",
         ] {
-            let parsed = url::Url::parse(url).unwrap();
-            let valid = parsed.scheme() == "https"
-                && parsed.host_str() == Some("github.com")
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.query().is_none()
-                && parsed.fragment().is_none()
-                && parsed.path_segments().is_some_and(|mut segments| {
-                    segments.next().is_some_and(|part| !part.is_empty())
-                        && segments.next().is_some_and(|part| !part.is_empty())
-                        && segments.next() == Some("issues")
-                        && segments
-                            .next()
-                            .is_some_and(|number| number.parse::<u64>().is_ok())
-                        && segments.next().is_none()
-                });
+            let body = serde_json::to_vec(&serde_json::json!({
+                "number": 42, "html_url": url, "token": "canary-key"
+            }))
+            .unwrap();
+            let result = parse_github_issue_response(&body, "acme/widget");
             assert_eq!(
-                valid,
+                result.is_ok(),
                 url == "https://github.com/acme/widget/issues/42",
                 "{url}"
             );
+            let output = match result {
+                Ok(result) => serde_json::to_string(&result).unwrap(),
+                Err(error) => error.to_string(),
+            };
+            assert!(!output.contains("canary-key"));
         }
+    }
+
+    #[test]
+    fn prepared_issue_debug_does_not_expose_secret_or_request_data() {
+        let prepared = PreparedGithubIssue {
+            endpoint: "canary-endpoint".into(),
+            authorization: Zeroizing::new("canary-key".into()),
+            title: "canary-title".into(),
+            body: "canary-body".into(),
+        };
+        assert!(!format!("{prepared:?}").contains("canary"));
+    }
+
+    #[test]
+    fn total_deadline_cancels_pending_transport_without_later_dispatch() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dispatched = AtomicBool::new(false);
+        let started = Instant::now();
+        let result = run_with_deadline(Duration::from_millis(20), async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            dispatched.store(true, Ordering::SeqCst);
+            Err(BrokerError::Transport)
+        });
+        assert_eq!(result, Err(BrokerError::OutcomeUnknown));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let _ = run_with_deadline(Duration::from_secs(1), async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            Err(BrokerError::Transport)
+        });
+        assert!(!dispatched.load(Ordering::SeqCst));
+        assert_eq!(
+            BrokerError::OutcomeUnknown.to_string(),
+            GITHUB_OUTCOME_UNKNOWN
+        );
     }
 
     #[test]
@@ -346,6 +439,7 @@ pub enum BrokerError {
     InvalidOperation,
     PrivateDestination,
     Transport,
+    OutcomeUnknown,
     UpstreamRejected,
     InvalidResponse,
 }
@@ -365,8 +459,9 @@ impl std::fmt::Display for BrokerError {
             Self::InvalidOperation => "Operation input is invalid",
             Self::PrivateDestination => "The service resolved to a private destination",
             Self::Transport => "The service could not be reached",
+            Self::OutcomeUnknown => GITHUB_OUTCOME_UNKNOWN,
             Self::UpstreamRejected => "The service rejected the operation",
-            Self::InvalidResponse => "The service returned an unsupported response",
+            Self::InvalidResponse => "The service returned an unsupported response. The GitHub issue outcome is unknown. Check the repository before retrying.",
         })
     }
 }

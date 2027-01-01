@@ -1,6 +1,6 @@
 # Razkeep
 
-Razkeep is the working product name. The primary product is a personal laptop
+Razkeep is the approved product name. The primary product is a personal laptop
 vault for passwords, API keys and their websites. MCP is an optional integration
 and starts off. The vault and browser extension work without MCP.
 
@@ -52,10 +52,16 @@ controls do not establish an absolute leak-proof guarantee on a compromised host
 The user mentioned unlimited apps in version 2. Its meaning is unresolved. More
 connected clients must not imply access to every credential.
 
-Keep existing vault paths, formats, binary names and native-host identifiers
-compatible while changing the visible brand. Track any later identifier or
-storage migration explicitly. Name and design exploration does not establish
+Keep existing vault paths, formats and native-host identifiers compatible. The
+approved rebrand names the executables `razkeep`, `razkeep-bridge`, `razkeep-agent`
+and `razkeep-remote`; existing installations rerun browser setup after updating.
+Track any later storage migration explicitly. Name and design exploration does not establish
 brand clearance, implemented security controls or user acceptance.
+
+The approved artwork is the owner-supplied interlocked RK mark, retained verbatim
+in `assets/razkeep.svg` and `assets/razkeep_short.svg`. Use the authored light and
+dark variants without theme tinting or stretching. The former coral key icon and
+the later comparison alternatives are not the selected logo.
 
 ## Source and native mapping
 

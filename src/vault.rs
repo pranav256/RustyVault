@@ -1,7 +1,7 @@
 use crate::broker::{
     authenticate_client, enroll_client, normalized_origin, AgentClient, AgentGrant,
-    AgentGrantRequest, AuthenticatedClient, BrokerError, GithubIssueInput, GithubIssueResult,
-    PreparedGithubIssue, GITHUB_API_ORIGIN, GITHUB_ISSUE_CREATE_ACTION,
+    AgentGrantRequest, AuthenticatedClient, BrokerError, GithubIssueInput, PreparedGithubIssue,
+    GITHUB_API_ORIGIN, GITHUB_ISSUE_CREATE_ACTION,
 };
 use crate::crypto::{self, CryptoError, DerivedKey, EncryptedEnvelope, SALT_LEN};
 use chrono::{DateTime, Utc};
@@ -605,8 +605,6 @@ impl Vault {
         Ok(())
     }
 
-    // shortcut: the HTTPS adapter is the next V1 slice; no caller receives this secret-bearing request yet.
-    #[allow(dead_code)]
     fn prepare_github_issue(
         &mut self,
         client: &AuthenticatedClient,
@@ -653,16 +651,16 @@ impl Vault {
         })
     }
 
-    pub fn execute_github_issue(
+    /// Persist the updated vault before executing the returned operation.
+    pub fn prepare_github_issue_for_client(
         &mut self,
         client_token: &str,
         credential_id: &str,
         input: GithubIssueInput,
         now: DateTime<Utc>,
-    ) -> Result<GithubIssueResult, BrokerError> {
+    ) -> Result<PreparedGithubIssue, BrokerError> {
         let client = self.authenticate_agent_client(client_token)?;
-        let prepared = self.prepare_github_issue(&client, credential_id, input, now)?;
-        crate::broker::execute_github_issue(prepared)
+        self.prepare_github_issue(&client, credential_id, input, now)
     }
 
     /// Remove an entry by ID
@@ -1086,7 +1084,7 @@ mod broker_operation_tests {
     use crate::broker::{AgentGrantRequest, BrokerError, GithubIssueInput, GITHUB_API_ORIGIN};
 
     #[test]
-    fn github_issue_preparation_returns_only_connector_fields() {
+    fn github_issue_preparation_repeats_saved_grant_and_stops_after_deletion() {
         let mut vault = Vault::new();
         let mut entry = VaultEntry::new("GitHub", "", "", "synthetic-canary");
         entry.kind = "API key".into();
@@ -1107,25 +1105,28 @@ mod broker_operation_tests {
             })
             .unwrap();
 
-        let prepared = vault
-            .prepare_github_issue(
-                &client,
-                &credential_id,
-                GithubIssueInput {
-                    repository: "acme/widget".into(),
-                    title: "Synthetic issue".into(),
-                    body: "No real service call".into(),
-                },
-                Utc::now(),
-            )
-            .unwrap();
+        let issue = || GithubIssueInput {
+            repository: "acme/widget".into(),
+            title: "Synthetic issue".into(),
+            body: "No real service call".into(),
+        };
+        for _ in 0..2 {
+            let prepared = vault
+                .prepare_github_issue(&client, &credential_id, issue(), Utc::now())
+                .unwrap();
+            assert_eq!(
+                prepared.endpoint,
+                "https://api.github.com/repos/acme/widget/issues"
+            );
+            assert_eq!(&*prepared.authorization, "synthetic-canary");
+            assert_eq!(prepared.title, "Synthetic issue");
+            assert_eq!(prepared.body, "No real service call");
+        }
+        assert!(vault.remove_entry(&credential_id));
         assert_eq!(
-            prepared.endpoint,
-            "https://api.github.com/repos/acme/widget/issues"
+            vault.prepare_github_issue(&client, &credential_id, issue(), Utc::now()),
+            Err(BrokerError::CredentialNotFound)
         );
-        assert_eq!(&*prepared.authorization, "synthetic-canary");
-        assert_eq!(prepared.title, "Synthetic issue");
-        assert_eq!(prepared.body, "No real service call");
     }
 
     #[test]

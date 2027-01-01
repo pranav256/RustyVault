@@ -136,7 +136,7 @@ test("submission listener ignores a cross-origin submit-button override", async 
   };
   globalThis.getComputedStyle = () => ({ visibility: "visible" });
   globalThis.document = { addEventListener: (type, listener) => { if (type === "submit") submit = listener; } };
-  globalThis.__rustyVaultListener = false;
+  globalThis.__razkeepListener = false;
   try {
     await import(`../content.js?submitter-${Date.now()}`);
     const password = { type: "password", autocomplete: "current-password", value: "secret", disabled: false, getClientRects: () => [{}] };
@@ -158,6 +158,6 @@ test("submission listener ignores a cross-origin submit-button override", async 
     delete globalThis.HTMLFormElement;
     delete globalThis.getComputedStyle;
     delete globalThis.document;
-    delete globalThis.__rustyVaultListener;
+    delete globalThis.__razkeepListener;
   }
 });

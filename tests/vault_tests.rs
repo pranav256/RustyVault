@@ -1,5 +1,5 @@
-use rusty_vault::generator::{generate_password, GeneratorConfig};
-use rusty_vault::{
+use razkeep::generator::{generate_password, GeneratorConfig};
+use razkeep::{
     broker::AgentGrantRequest,
     vault::{ApiKeyDetails, Vault, VaultEntry},
 };
@@ -43,13 +43,13 @@ fn encrypted_roundtrip_history_and_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.enc");
     let mut v = Vault::new();
-    let key = rusty_vault::crypto::derive_key("long test master passphrase", &v.salt).unwrap();
+    let key = razkeep::crypto::derive_key("long test master passphrase", &v.salt).unwrap();
     let mut e = VaultEntry::new("GitHub", "alex", "", "original-password");
     e.tags = vec!["Development".into()];
     e.favorite = true;
     e.totp_secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into();
     e.fields = vec![("Recovery".into(), "old-recovery-code".into())];
-    e.attachments.push(rusty_vault::vault::Attachment {
+    e.attachments.push(razkeep::vault::Attachment {
         name: "codes.txt".into(),
         bytes: b"recovery-secret".to_vec(),
     });
@@ -113,7 +113,7 @@ fn encrypted_roundtrip_history_and_backup() {
 
 #[test]
 fn reads_original_version_one_vault() {
-    use rusty_vault::crypto;
+    use razkeep::crypto;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.enc");
     let salt = crypto::generate_salt();
@@ -150,7 +150,7 @@ fn failed_backup_does_not_replace_vault() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.enc");
     let mut v = Vault::new();
-    let key = rusty_vault::crypto::derive_key("test-password", &v.salt).unwrap();
+    let key = razkeep::crypto::derive_key("test-password", &v.salt).unwrap();
     v.save_to_file(&path, &key).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     std::fs::create_dir(path.with_extension("enc.bak")).unwrap();
@@ -161,7 +161,7 @@ fn failed_backup_does_not_replace_vault() {
 
 #[test]
 fn csv_quoted_values_and_unknown_columns_are_preserved() {
-    use rusty_vault::vault::{read_csv, write_csv};
+    use razkeep::vault::{read_csv, write_csv};
     let csv=b"title,username,password,notes,extra\n\"Example, Inc\",alex,\"quote\"\"pass\",\"line one\nline two\",custom-value\n";
     let entries = read_csv(csv).unwrap();
     assert_eq!(entries[0].service, "Example, Inc");
@@ -185,7 +185,7 @@ fn csv_quoted_values_and_unknown_columns_are_preserved() {
 
 #[test]
 fn csv_export_preserves_formula_leading_values() {
-    use rusty_vault::vault::{read_csv, write_csv};
+    use razkeep::vault::{read_csv, write_csv};
     let mut entry = VaultEntry::new("=HYPERLINK(\"https://bad.test\")", "+SUM(1,1)", "", "-1+1");
     entry.notes = " @SUM(1,1)".into();
     entry.url = "https://example.com".into();
@@ -200,7 +200,7 @@ fn csv_export_preserves_formula_leading_values() {
 
 #[test]
 fn csv_export_preserves_formula_triggers_after_whitespace() {
-    use rusty_vault::vault::{read_csv, write_csv};
+    use razkeep::vault::{read_csv, write_csv};
     let whitespace = ["", " ", "\t", "\r", "\n", "\u{00a0}", "\u{2003}"];
     let triggers = ["=", "+", "-", "@"];
     let mut entries = Vec::new();
@@ -223,7 +223,7 @@ fn csv_export_preserves_formula_triggers_after_whitespace() {
 
 #[test]
 fn csv_export_preserves_sign_prefixed_credentials() {
-    use rusty_vault::vault::{read_csv, write_csv};
+    use razkeep::vault::{read_csv, write_csv};
     for password in ["-Winter2025", "+secret", "@secret", "=literal", "'original"] {
         let entry = VaultEntry::new("Example", "+14155550123", "@handle", password);
         let imported = read_csv(&write_csv(&[entry]).unwrap()).unwrap();
@@ -238,12 +238,12 @@ fn api_keys_are_not_passwords_and_keep_their_csv_type() {
     let mut entry = VaultEntry::new("Example API", "", "", "1234");
     entry.kind = "API key".into();
     assert!(!entry.is_weak());
-    let exported = rusty_vault::vault::write_csv(&[entry]).unwrap();
-    let imported = rusty_vault::vault::read_csv(&exported).unwrap();
+    let exported = razkeep::vault::write_csv(&[entry]).unwrap();
+    let imported = razkeep::vault::read_csv(&exported).unwrap();
     assert_eq!(imported[0].kind, "API key");
-    assert!(rusty_vault::vault::read_csv(b"title,type,password\nMissing key,API key,\n").is_err());
+    assert!(razkeep::vault::read_csv(b"title,type,password\nMissing key,API key,\n").is_err());
     assert!(
-        rusty_vault::vault::read_csv(b"title,type,password\nUnsupported,Card,synthetic\n").is_err()
+        razkeep::vault::read_csv(b"title,type,password\nUnsupported,Card,synthetic\n").is_err()
     );
 }
 
@@ -261,7 +261,7 @@ fn credential_debug_output_excludes_secrets() {
 
 #[test]
 fn api_key_metadata_expiry_and_mixed_types_roundtrip_csv() {
-    use rusty_vault::vault::{read_csv, write_csv};
+    use razkeep::vault::{read_csv, write_csv};
     let mut api = VaultEntry::new("Example API", "", "", "SYNTHETIC-API-SECRET");
     api.kind = "API key".into();
     api.api_key = ApiKeyDetails {
@@ -312,7 +312,7 @@ fn api_key_metadata_expiry_and_mixed_types_roundtrip_csv() {
 
 #[test]
 fn api_key_csv_and_validation_reject_ambiguous_or_unsafe_metadata() {
-    use rusty_vault::vault::read_csv;
+    use razkeep::vault::read_csv;
     let entries = read_csv(b"name,api_key,provider,account,api_origin\nExample,SYNTHETIC-ONLY,Example,Work,https://api.example.test\n").unwrap();
     assert!(entries[0].is_api_key());
     assert_eq!(entries[0].password, "SYNTHETIC-ONLY");
@@ -359,7 +359,7 @@ fn api_key_history_and_backup_preserve_encrypted_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("api.enc");
     let mut vault = Vault::new();
-    let key = rusty_vault::crypto::derive_key("synthetic master password", &vault.salt).unwrap();
+    let key = razkeep::crypto::derive_key("synthetic master password", &vault.salt).unwrap();
     let mut entry = VaultEntry::new("Synthetic API", "", "", "SYNTHETIC-OLD-KEY");
     entry.kind = "API key".into();
     entry.api_key.account = "SYNTHETIC-PRIVATE-PROJECT".into();
@@ -396,7 +396,7 @@ fn api_key_history_and_backup_preserve_encrypted_metadata() {
 
 #[test]
 fn reads_version_two_entries_and_history_without_api_metadata() {
-    use rusty_vault::crypto;
+    use razkeep::crypto;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("v2.enc");
     let mut vault = Vault::new();
@@ -435,7 +435,7 @@ fn passphrase_uses_full_eff_wordlist() {
         .filter_map(|line| line.split_whitespace().nth(1))
         .collect();
     assert_eq!(list.len(), 7776);
-    let phrase = rusty_vault::generator::generate_passphrase(7, "-", false);
+    let phrase = razkeep::generator::generate_passphrase(7, "-", false);
     let words: Vec<_> = phrase.split('-').collect();
     assert_eq!(words.len(), 7);
     assert!(words.iter().all(|word| list.contains(word)));

@@ -1,5 +1,5 @@
 use chrono::{Duration, Utc};
-use rusty_vault::{
+use razkeep::{
     broker::{AgentGrantRequest, BrokerError},
     vault::Vault,
 };
@@ -28,7 +28,7 @@ fn agent_enrollment_uses_one_time_token_and_rejects_invalid_credentials() {
 #[test]
 fn grants_are_disabled_until_enabled_and_are_scoped() {
     let mut vault = Vault::new();
-    let mut key = rusty_vault::vault::VaultEntry::new("Example", "", "", "test-key");
+    let mut key = razkeep::vault::VaultEntry::new("Example", "", "", "test-key");
     key.kind = "API key".into();
     let credential_id = key.id.clone();
     vault.add_entry(key);
@@ -137,7 +137,7 @@ fn grants_are_disabled_until_enabled_and_are_scoped() {
 #[test]
 fn grants_reject_expiry_exhaustion_and_non_public_destinations() {
     let mut vault = Vault::new();
-    let mut key = rusty_vault::vault::VaultEntry::new("Example", "", "", "test-key");
+    let mut key = razkeep::vault::VaultEntry::new("Example", "", "", "test-key");
     key.kind = "API key".into();
     let credential_id = key.id.clone();
     vault.add_entry(key);

@@ -3,14 +3,14 @@ param([string]$HostExecutable)
 
 $ErrorActionPreference = 'Stop'
 if (!$HostExecutable) {
-    $HostExecutable = Join-Path $PSScriptRoot '..\rustyvault-bridge.exe'
+    $HostExecutable = Join-Path $PSScriptRoot '..\razkeep-bridge.exe'
     if (!(Test-Path -LiteralPath $HostExecutable -PathType Leaf)) {
-        $HostExecutable = Join-Path $PSScriptRoot '..\target\release\rustyvault-bridge.exe'
+        $HostExecutable = Join-Path $PSScriptRoot '..\target\release\razkeep-bridge.exe'
     }
 }
 $hostPath = (Resolve-Path -LiteralPath $HostExecutable).Path
 if (!(Test-Path -LiteralPath $hostPath -PathType Leaf) -or [IO.Path]::GetExtension($hostPath) -ne '.exe') {
-    throw 'Choose the built rustyvault-bridge.exe executable.'
+    throw 'Choose the built razkeep-bridge.exe executable.'
 }
 $directory = Join-Path $PSScriptRoot 'native-hosts'
 $chromiumPath = Join-Path $directory 'chromium.json'

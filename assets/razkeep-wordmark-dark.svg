@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="216" height="88" viewBox="0 0 216 88" role="img" aria-labelledby="title-razkeep">
+  <title id="title-razkeep">Razkeep · password manager</title>
+  <style>text{font-family:Verdana,Arial,sans-serif;fill:#f4efff}.caption{font:9px Consolas,monospace;letter-spacing:.8px;fill:#bdb0ce}.mark{color:#a6d8ba}</style>
+  <g class="mark" transform="translate(6 18) scale(.54)"><g fill="currentColor"><defs><mask id="cut-razkeep-initial-01-2" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96"><rect width="96" height="96" fill="white"/><g fill="black" stroke="black"><path d="M30 28H58L66 36V47L58 55H30Z"/></g></mask></defs><g mask="url(#cut-razkeep-initial-01-2)"><path d="M15 82V14H65L81 30V51L68 64L84 82H64L47 64H30V82Z"/></g><path d="M32 28H40V37L51 28H63L47 42L63 55H51L40 46V55H32Z"/></g></g>
+  <text x="70" y="42" font-size="20" font-weight="700" letter-spacing="-.65">Razkeep</text>
+  <text x="70" y="61" class="caption">PASSWORD MANAGER</text>
+</svg>

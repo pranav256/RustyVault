@@ -3,10 +3,16 @@
     <parameter name="version" required="true" />
   </parameters>
   <zip-file>
-    <pe-file path="rusty-vault.exe" product-name="Razkeep" product-version="${version}">
+    <pe-file path="razkeep.exe" product-name="Razkeep" product-version="${version}">
       <authenticode-sign hash-algorithm="sha256" />
     </pe-file>
-    <pe-file path="rustyvault-bridge.exe" product-name="Razkeep" product-version="${version}">
+    <pe-file path="razkeep-bridge.exe" product-name="Razkeep" product-version="${version}">
+      <authenticode-sign hash-algorithm="sha256" />
+    </pe-file>
+    <pe-file path="razkeep-agent.exe" product-name="Razkeep" product-version="${version}">
+      <authenticode-sign hash-algorithm="sha256" />
+    </pe-file>
+    <pe-file path="razkeep-remote.exe" product-name="Razkeep" product-version="${version}">
       <authenticode-sign hash-algorithm="sha256" />
     </pe-file>
     <powershell-file path="browser-extension/install-native-host.ps1">

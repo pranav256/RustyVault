@@ -4,7 +4,7 @@
   [OpenDesign](https://github.com/nexu-io/open-design/tree/b4ec310921f49ae512de1f0a1f3a4e7ce3d05f2f/design-systems/artistic),
   supplied by Eidova. Copyright 2026 Open Design contributors,
   [Apache-2.0](artistic/LICENSE.txt). Source files are retained; native theme mapping
-  is adapted for RustyVault. No React component source is distributed.
+  is adapted for Razkeep. No React component source is distributed.
 - `Inter.ttf`: Inter by the Inter Project Authors,
   [SIL Open Font License 1.1](Inter-LICENSE.txt), from Google Fonts.
 - `LibreBaskerville.ttf`: Libre Baskerville by the Libre Baskerville Project
@@ -26,3 +26,12 @@ Unslop guidance attribution is in `../DESIGN.md`.
   Apache-2.0 (`themes/LICENSE.txt`). Each catalog entry in `themes/catalog.json`
   retains its source URL and license. Native adaptations, opposite appearances,
   contrast adjustments and fallback typography are in `src/appearance.rs`.
+
+## Razkeep identity
+
+`razkeep.svg` and `razkeep_short.svg` are the original RK wordmark and icon supplied
+by the project owner in selected-logos. Their proportions and authored colors are
+preserved. Fixed light/dark SVGs resolve the original media styles for native
+renderers and explicit popup mode selection. The app, extension, favicon, touch
+and social PNG/ICO files are derived from those originals. The app icon places the
+unmodified light mark on a pale background so it remains visible on system taskbars.

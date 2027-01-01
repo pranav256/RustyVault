@@ -1,5 +1,5 @@
 use rand::{rngs::StdRng, RngCore, SeedableRng};
-use rusty_vault::{
+use razkeep::{
     browser::{read_frame, write_frame},
     crypto::{self, CryptoError, NONCE_LEN, SALT_LEN},
     generator::{generate_password, GeneratorConfig},
@@ -136,12 +136,13 @@ fn android_browser_csv_entries_remain_editable_without_changing_facet_metadata()
     let roundtrip = read_csv(&exported).unwrap();
     assert_eq!(roundtrip[0].url, facet);
     assert_eq!(roundtrip[0].notes, entry.notes);
-    assert!(rusty_vault::browser::origin(&entry.url).is_err());
+    assert!(razkeep::browser::origin(&entry.url).is_err());
     let mut vault = Vault::new();
+    vault.settings.browser_enabled = true;
     vault.add_entry(entry);
-    let response = rusty_vault::browser::read_login(
+    let response = razkeep::browser::read_login(
         &vault,
-        &rusty_vault::browser::Request::List {
+        &razkeep::browser::Request::List {
             origin: "https://com.example.app".into(),
         },
     );
@@ -491,10 +492,11 @@ fn native_frames_enforce_truncation_and_length_boundaries() {
 
 #[test]
 fn browser_origins_reject_nested_blob_urls_and_foreign_sites() {
-    use rusty_vault::browser::{origin, read_login, Request};
+    use razkeep::browser::{origin, read_login, Request};
     let nested = format!("{}https://example.test", "blob:".repeat(10_000));
     assert!(origin(&nested).is_err());
     let mut vault = Vault::new();
+    vault.settings.browser_enabled = true;
     let mut entry = VaultEntry::new("Example", "synthetic", "", "synthetic-secret");
     entry.url = "https://example.test/login".into();
     let id = entry.id.clone();

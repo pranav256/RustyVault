@@ -6,6 +6,10 @@
   --shadow: 4px 4px 0 #0009; --face: system-ui, sans-serif;
   font: 14px/1.5 var(--face); color: var(--fg); background: var(--bg);
 }
+.brand-light, .brand-dark { width: 216px; height: 88px; object-fit: contain; }
+.brand-light { display: none; }
+:root[data-mode=light] .brand-light { display: block; }
+:root[data-mode=light] .brand-dark { display: none; }
 :root[data-mode=light] {
   color-scheme: light;
   --bg: #fff7de; --surface: #fffdf4; --selection: #f3e9a5;

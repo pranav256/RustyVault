@@ -1,10 +1,10 @@
 [package]
-name = "rusty-vault"
+name = "razkeep"
 version = "0.1.2"
 edition = "2021"
-default-run = "rusty-vault"
+default-run = "razkeep"
 authors = ["Pranav <pranav256>"]
-description = "A modern, secure, and lightweight desktop password manager written in Rust"
+description = "Local password and API-key manager with permissioned agent access"
 license = "MIT"
 
 [dependencies]

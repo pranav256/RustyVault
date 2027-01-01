@@ -1,12 +1,20 @@
 # Razkeep
 
-Razkeep is the new product name for RustyVault. Executable names, vault paths
-and browser connection identifiers retain their existing names for compatibility.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/razkeep-wordmark-dark.svg">
+  <img src="assets/razkeep-wordmark-light.svg" width="324" height="132" alt="Razkeep password manager">
+</picture>
 
-API-key storage is available in this checkout. The credential broker, MCP and
-browser API-key capture are still planned in [TODO.md](TODO.md). Agents cannot
-use credentials through Razkeep yet. Compare all 25 proposed interfaces in
-[the saved design study](design/razkeep-concepts.html).
+Razkeep was previously named RustyVault. Current executables use Razkeep names;
+existing vault directories, browser host IDs and extension identities stay unchanged.
+After replacing an older installation, run the browser installer again to register
+the renamed bridge executable. Historical releases and dated review evidence
+retain their original names.
+
+This checkout includes API-key storage, saved agent permissions, a GitHub issue
+connector and local MCP stdio access. The optional TLS relay uses a custom bearer
+token; OAuth enrollment and full remote acceptance remain open. See [TODO.md](TODO.md).
+The original 25 concepts remain in [the saved design study](design/razkeep-concepts.html).
 
 A local desktop password and API-key manager written in Rust. Credentials, notes, attachments,
 settings and credential history are stored in an encrypted vault
@@ -14,16 +22,16 @@ using Argon2id and AES-256-GCM.
 
 ## Run it on Windows
 
-From `D:\Projects\RustyVault`, launch the built executable:
+From `D:\Projects\Razkeep`, launch the built executable:
 
 ```powershell
-.\target\release\rusty-vault.exe
+.\target\release\razkeep.exe
 ```
 
 To try the current interface with synthetic data:
 
 ```powershell
-.\target\release\rusty-vault.exe --demo
+.\target\release\razkeep.exe --demo
 ```
 
 Demo changes stay in memory. Import, export, attachment file operations and master
@@ -34,10 +42,10 @@ or **Settings → Appearance** to switch. Outside demo mode, the preference is
 saved on this computer and also applies before unlocking. The appearance choice is stored outside the encrypted vault. Browser connection
 metadata also lives outside it while the connection is active; passwords remain
 in the encrypted vault until you request a fill. To preview the light demo, run
-`.\target\release\rusty-vault.exe --demo --theme light`.
+`.\target\release\razkeep.exe --demo --theme light`.
 
-The visual redesign is awaiting a choice from the saved design study. The current
-light and dark appearances apply to the lock screen, forms and dialogs.
+Ink & Lemon is the default theme. Candy Cloud, Blueprint and Type Foundry are also
+available, each with dark and light appearances across the lock screen, forms and dialogs.
 
 ## Local agent access in V1
 
@@ -58,6 +66,13 @@ remote listener.
 The desktop app must be open and unlocked. Revoking the client, revoking the grant,
 locking the vault, disabling the service or letting the grant expire stops the next
 operation.
+
+Use-limited grants reserve a use in the encrypted vault before a request starts. A
+failed or uncertain request still consumes that use. Network work runs separately
+from the window so lock and revoke controls remain available. An operation already
+started can finish after locking or revocation; those actions prevent later
+operations. If Razkeep reports an unknown outcome, check the repository before
+retrying to avoid duplicate issues.
 
 ## Remote MCP relay
 
@@ -95,7 +110,7 @@ independent acceptance testing before real credentials.
 
 A Git checkout and GitHub's **Source code** archives contain source, not an EXE.
 The executable above appears after a successful release build. Published archives
-are available from [GitHub Releases](https://github.com/pranav256/RustyVault/releases),
+are available from [GitHub Releases](https://github.com/pranav256/Razkeep/releases),
 but older releases may predate these features.
 
 ## Build from source
@@ -124,8 +139,8 @@ On other platforms, run `cargo run --release` from the directory containing
 `Cargo.toml`. For a build without launching, use `cargo build --release`.
 The first build downloads dependencies and can take several minutes.
 
-The binaries are `target/release/rusty-vault.exe` on Windows and
-`target/release/rusty-vault` on Linux/macOS. They open a native window and require
+The binaries are `target/release/razkeep.exe` on Windows and
+`target/release/razkeep` on Linux/macOS. They open a native window and require
 a graphical desktop session. Browser integration is optional and local-only; it
 requires the desktop app, an explicit site permission and the unlocked vault.
 
@@ -140,8 +155,8 @@ claim of current sponsorship.
 
 Committers, reviewers and signing approvers: [@pranav256](https://github.com/pranav256).
 The planned signing policy requires manual approval of each signing request,
-SHA-256 signatures and RFC 3161 timestamps. It covers the two Windows executables
-(`rusty-vault.exe`, `rustyvault-bridge.exe`) and the two browser setup scripts
+SHA-256 signatures and RFC 3161 timestamps. It covers the four Windows executables
+(`razkeep.exe`, `razkeep-bridge.exe`, `razkeep-agent.exe`, `razkeep-remote.exe`) and the two browser setup scripts
 (`install-native-host.ps1`, `install-brave.ps1`). macOS signing and browser-store
 signing are unchanged and are not part of this setup.
 
@@ -190,7 +205,7 @@ Creating requires a new filename and never replaces an existing vault.
 You can also choose a file at startup:
 
 ```powershell
-.\target\release\rusty-vault.exe --vault "D:\Private\personal.enc"
+.\target\release\razkeep.exe --vault "D:\Private\personal.enc"
 ```
 
 The default vault lives separately from the executable:
@@ -247,9 +262,9 @@ to a **new `.enc` filename**, then use **Open another vault…** to verify it be
 replacing your working copy. Backups made before a master-password change still
 require the old password. Previous backups can contain permanently deleted entries.
 
-New saves use vault payload version 3. This build reads versions 1 and 2; the
+New saves use vault payload version 4. This build reads versions 1, 2 and 3; the
 first successful save makes the usual encrypted backup before replacing the old
-file. Published v0.1.1 and v0.1.2 releases reject version 3. Keep an encrypted
+file. Published v0.1.1 and v0.1.2 releases reject versions 3 and 4. Keep an encrypted
 backup if you need to retain an older copy; downgrading the saved vault is not
 supported. The encryption envelope and default vault locations are unchanged.
 
@@ -286,6 +301,12 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+CI validates Windows x64 and Ubuntu 22.04 x64 and builds archives containing all
+four executables, the extension, setup scripts and documentation. The extension's
+automatic native-host installer currently supports Windows. Manual workflow runs
+produce validation artifacts; a version tag prepares a draft release after both
+platforms pass. Publishing the draft is a separate step.
 
 The local workflow reference is KeePassXC 2.8.0; the interface uses the installed
 Eidova Artistic tokens, Georgia/Inter typography and Lucide. Implementation is independent,

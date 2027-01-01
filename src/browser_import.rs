@@ -253,12 +253,12 @@ impl BrowserKind {
                     "Cannot locate Razkeep's installation.",
                 )
             })?;
-            let bridge = app_directory.join("rustyvault-bridge.exe");
+            let bridge = app_directory.join("razkeep-bridge.exe");
             let extension = app_directory.join("browser-extension");
             if !bridge.is_file() || !extension.join("manifest.json").is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    "Browser connection files are missing. Use the complete Razkeep installation with rustyvault-bridge.exe and browser-extension.",
+                    "Browser connection files are missing. Use the complete Razkeep installation with razkeep-bridge.exe and browser-extension.",
                 ));
             }
             let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
@@ -468,7 +468,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn native_manifests_keep_the_shipped_extension_allowlists() {
-        let bridge = std::path::Path::new(r"C:\RustyVault\rustyvault-bridge.exe");
+        let bridge = std::path::Path::new(r"C:\Razkeep\razkeep-bridge.exe");
         for browser in BrowserKind::ALL {
             let manifest = browser.native_manifest(bridge);
             assert_eq!(manifest["name"], "com.pranav256.rustyvault");

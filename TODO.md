@@ -1,6 +1,6 @@
 # Razkeep credential and agent roadmap
 
-Updated December 31, 2026. This is the requested implementation backlog. Checked items describe implemented behavior in this checkout; unchecked items remain planned. No independent security review is claimed.
+Updated January 1, 2027. This is the requested implementation backlog. Checked items describe implemented behavior in this checkout; unchecked items remain planned. No independent security audit is claimed.
 
 ## Product goal
 
@@ -36,7 +36,7 @@ Razkeep is the working name. The supported themes are Ink & Lemon, Candy Cloud, 
 - [x] Give logins password controls and keys masked key controls. Keep API keys out of password generation and human-password strength scoring. Authentication connectors remain in the broker work below.
 - [x] Restrict shared browser list/fill/save matching to login entries, including the existing empty legacy kind. A browser save must never overwrite an API-key entry.
 - [x] Make history, search, details, editing, deletion, backup and export understand both types. Search metadata without indexing raw secret values. Agent discovery remains in the MCP work below.
-- [x] Define a version/migration strategy, safe defaults and backup-before-migration behavior. Load existing vaults without losing fields. New writes use payload version 3 and retain reads of versions 1 and 2. Release-tag source for v0.1.1 and v0.1.2 rejects version 3; old binaries were not executed. Downgrade is unsupported.
+- [x] Define a version/migration strategy, safe defaults and backup-before-migration behavior. Load existing vaults without losing fields. New writes use payload version 4 and retain reads of versions 1, 2 and 3. Release-tag source for v0.1.1 and v0.1.2 rejects versions 3 and 4; old binaries were not executed. Downgrade is unsupported.
 
 Implemented metadata: name, provider, account/project, dashboard URL, API origin, source page, notes, tags and expiry. Associated login websites remain pending, so the complete metadata task above stays open. CSV preserves type, metadata and RFC 3339 expiry. A source page or API origin never grants access.
 

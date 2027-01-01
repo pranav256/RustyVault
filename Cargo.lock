@@ -3433,6 +3433,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
+name = "razkeep"
+version = "0.1.2"
+dependencies = [
+ "aes-gcm",
+ "arboard",
+ "argon2",
+ "axum",
+ "axum-server",
+ "chrono",
+ "csv",
+ "directories",
+ "eframe",
+ "egui_extras",
+ "image",
+ "rand 0.8.8",
+ "reqwest",
+ "rfd",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+ "winresource",
+ "zeroize",
+ "zxcvbn",
+]
+
+[[package]]
 name = "rctree"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3705,35 +3734,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "rusty-vault"
-version = "0.1.2"
-dependencies = [
- "aes-gcm",
- "arboard",
- "argon2",
- "axum",
- "axum-server",
- "chrono",
- "csv",
- "directories",
- "eframe",
- "egui_extras",
- "image",
- "rand 0.8.8",
- "reqwest",
- "rfd",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "tokio",
- "url",
- "winresource",
- "zeroize",
- "zxcvbn",
-]
 
 [[package]]
 name = "ryu"

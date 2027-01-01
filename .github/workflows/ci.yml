@@ -2,48 +2,133 @@ name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   build_and_test:
-    name: Build & Test
-    runs-on: windows-latest
+    name: Build, test and package ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: Windows
+            suffix: .exe
+            archive_format: zip
+            archive_ext: zip
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: Linux
+            suffix: ''
+            archive_format: gztar
+            archive_ext: tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      EXE_SUFFIX: ${{ matrix.suffix }}
+      ARCHIVE_FORMAT: ${{ matrix.archive_format }}
+      ARCHIVE_NAME: Razkeep-${{ github.ref_type == 'tag' && github.ref_name || github.sha }}-${{ matrix.platform }}-x86_64
     steps:
-    - uses: actions/checkout@v4
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: python
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          import os
+          import re
+          import sys
+          if re.fullmatch(r"v[0-9][0-9A-Za-z._+-]*", os.environ["RELEASE_TAG"]) is None:
+              sys.exit("Unsafe release tag")
 
-    - name: Set up Rust
-      uses: dtolnay/rust-toolchain@stable
-      with:
-        components: clippy, rustfmt
+      - uses: actions/checkout@v4
 
-    - name: Rust Cache
-      uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev
 
-    - name: Check Formatting
-      run: cargo fmt --all -- --check
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: ${{ matrix.target }}
 
-    - name: Test release packaging rules
-      shell: bash
-      run: python tests/test_release_workflow.py
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
-    - name: Set up Node.js
-      uses: actions/setup-node@v4
-      with:
-        node-version: 22
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-    - name: Test browser extension
-      run: npm test --prefix browser-extension
+      - name: Test release packaging rules
+        run: python tests/test_release_workflow.py
 
-    - name: Test design concepts
-      run: node --test tests/design_concepts.test.cjs
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
-    - name: Run Clippy
-      run: cargo clippy -- -D warnings
+      - name: Install browser test tooling
+        run: npm install --prefix target/extension-tests --no-save --package-lock=false --ignore-scripts playwright@1.64.1
 
-    - name: Run Tests
-      run: cargo test --verbose
+      - name: Install test Chromium
+        run: node target/extension-tests/node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Test browser extension
+        env:
+          NODE_PATH: ${{ github.workspace }}/target/extension-tests/node_modules
+        run: npm test --prefix browser-extension
+
+      - name: Test design concepts
+        run: node --test tests/design_concepts.test.cjs
+
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --locked --all-targets
+
+      - name: Build release binaries
+        run: cargo build --locked --release --bins --target ${{ matrix.target }}
+
+      - name: Package application
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import shutil
+          import tempfile
+          binaries = Path("target") / os.environ["RUST_TARGET"] / "release"
+          with tempfile.TemporaryDirectory() as directory:
+              package = Path(directory)
+              for name in ("razkeep", "razkeep-bridge", "razkeep-agent", "razkeep-remote"):
+                  shutil.copy2(binaries / (name + os.environ["EXE_SUFFIX"]), package)
+              for name in ("README.md", "LICENSE", "DESIGN.md", "TODO.md"):
+                  shutil.copy2(name, package)
+              for name in ("assets", "docs", "design"):
+                  shutil.copytree(name, package / name)
+              extension = package / "browser-extension"
+              extension.mkdir()
+              for name in ("README.md", "manifest.json", "appearance.js", "background.js", "content.js", "popup.js", "popup.css", "popup.html", "install-native-host.ps1", "install-brave.ps1"):
+                  shutil.copy2(Path("browser-extension") / name, extension)
+              shutil.copytree("browser-extension/icons", extension / "icons")
+              shutil.make_archive(os.environ["ARCHIVE_NAME"], os.environ["ARCHIVE_FORMAT"], root_dir=package)
+
+      - name: Upload validation package
+        uses: actions/upload-artifact@v4
+        with:
+          name: Razkeep-${{ matrix.platform }}-x86_64
+          path: ${{ env.ARCHIVE_NAME }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+          retention-days: 7
